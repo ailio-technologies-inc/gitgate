@@ -1460,3 +1460,91 @@ async fn concurrent_clones_update_the_mirror_once() {
     );
     assert_eq!((cached(&w, "updated"), cached(&w, "hit")), (1, 5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_push_lands_once_an_operator_approves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut callers = two_agents(dir.path(), "");
+    callers.extend(from_mode_settings(vec![], Some("ops"), vec![], None));
+    let state_dir = dir.path().join("state");
+    let log = dir.path().join("audit.jsonl");
+    let w = World::new(|c| {
+        c.callers = callers;
+        c.state_dir = Some(state_dir.clone());
+        c.holds = true;
+        c.audit.file = Some(log.clone());
+    })
+    .await;
+    let work = tempfile::tempdir_in(&w.root).unwrap();
+    let a = w.as_caller("sa", "unmanaged");
+    assert!(git(work.path(), &["clone", "-q", &a, "."]).await.0);
+    assert!(
+        git(
+            work.path(),
+            &["commit", "-q", "--allow-empty", "-m", "hotfix"]
+        )
+        .await
+        .0
+    );
+    let before = w.head("main").await;
+    let (ok, err) = git(work.path(), &["push", "origin", "HEAD:main"]).await;
+    assert!(!ok);
+    assert!(err.contains("main is protected"), "{err}");
+    let id = err
+        .split("held for approval as ")
+        .nth(1)
+        .map(|s| s[..12].to_string())
+        .unwrap_or_else(|| panic!("no hold id: {err}"));
+    assert_eq!(w.head("main").await, before);
+    let client = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        .build_http::<Full<Bytes>>();
+    let post = |who: &str| {
+        Request::post(format!("http://127.0.0.1:{}/holds/{id}/approve", w.port))
+            .header(
+                "authorization",
+                format!("Basic {}", base64_encode(&format!("x:{who}"))),
+            )
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+    assert_eq!(
+        client.request(post("sb")).await.unwrap().status(),
+        401,
+        "an unmanaged caller cannot approve"
+    );
+    let list = client
+        .request(
+            Request::get(format!("http://127.0.0.1:{}/holds", w.port))
+                .header("authorization", format!("Basic {}", base64_encode("x:ops")))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = list.into_body().collect().await.unwrap().to_bytes();
+    let holds: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(holds[0]["id"], id.as_str());
+    assert_eq!(holds[0]["caller"], "agent-a");
+    assert_eq!(client.request(post("ops")).await.unwrap().status(), 200);
+    // The same push again lands; the approval is then used up.
+    let (ok, err) = git(work.path(), &["push", "origin", "HEAD:main"]).await;
+    assert!(ok, "{err}");
+    assert_ne!(w.head("main").await, before);
+    assert!(
+        git(
+            work.path(),
+            &["commit", "-q", "--allow-empty", "-m", "another"]
+        )
+        .await
+        .0
+    );
+    let (ok, err) = git(work.path(), &["push", "origin", "HEAD:main"]).await;
+    assert!(!ok, "a new commit needs its own approval");
+    assert!(err.contains("held for approval as"), "{err}");
+    let recs = audit(&log, 3).await;
+    assert!(
+        recs.iter()
+            .any(|r| r["kind"] == "hold_approval" && r["caller"] == "managed"),
+        "{recs:?}"
+    );
+}

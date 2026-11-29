@@ -325,6 +325,26 @@ would-be refusal (including a push that could not be checked, or one over the sp
 unread) is logged, counted in `gitgate_policy_evaluated_total{rule="content"}`, and the ref's audit `decision` is
 `evaluated` with the reason. Use it to see what the rules would do to running agents first.
 
+## Approve-then-repush holds
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_HOLDS` | `false` | Turn an unmanaged push refused by a holdable rule into a hold an operator can approve. Needs `GITGATE_STATE_DIR`. |
+| `GITGATE_HOLD_RULES` | `protected` | The rules whose refusals become holds: any of `protected`, `tags`, `branches`, `deletes`, `refs`, `ownership`, `content`. |
+
+A held push is still refused, but its reason ends with `held for approval as <id>: ask an operator to approve it, then push
+the same commit again`. The hold is bound to the exact update (repository, ref, old and new object id, caller), so an
+approval cannot be reused for other commits. A **managed** caller lists and approves holds:
+
+```sh
+curl -u x:$MANAGED_SECRET https://gate.example/holds                   # open holds, newest first (JSON)
+curl -u x:$MANAGED_SECRET -X POST https://gate.example/holds/1a2b3c4d5e6f/approve
+```
+
+The agent then re-sends the same push, which passes once (the other rules still apply); the hold is used up when the
+upstream accepts the ref. An approval is good for 24 hours. Approvals are audit records (`"kind":"hold_approval"`, with the
+approver), and so are the pushes. Holds are kept in `holds.redb` in the state directory (one process per directory).
+
 ## The audit log
 
 Every push, accepted or not, produces one JSON record. It goes to the log under the target `gitgate::audit` (so
@@ -585,6 +605,7 @@ is returned in `X-Request-Id` and appears in the log and the audit record. It ne
 | `GET /healthz` | `200 ok` while the process is up. Open to anyone who can reach the port. |
 | `GET /readyz` | `200 ready` when gitgate holds an upstream credential (for the first owner in `GITGATE_OWNERS`; with a GitHub App and no installation id, that is where the installation is looked up), else `503`. |
 | `GET /metrics` | Prometheus text, see [Metrics](#metrics). |
+| `GET /holds`, `POST /holds/<id>/approve` | With `GITGATE_HOLDS`: open holds and approving one, for managed callers only. |
 
 `/healthz`, `/readyz` and `/metrics` are not admission-checked: keep gitgate off networks you do not trust.
 

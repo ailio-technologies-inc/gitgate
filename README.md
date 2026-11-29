@@ -129,6 +129,7 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_UNMANAGED_BRANCHES` | the only branches unmanaged may write, e.g. `agent/{caller}/*` |
 | `GITGATE_UNMANAGED_REPOS`, `GITGATE_MANAGED_REPOS` | `owner/repo` globs each mode may reach |
 | `GITGATE_RATE_LIMIT` | requests a minute per caller |
+| `GITGATE_HOLDS` | a refused push to a protected branch can be approved by an operator and re-pushed |
 | `GITGATE_API_LEG` | serve a policy-checked GitHub API (`/api/v3`, `/api/graphql`) for `gh` |
 | `GITGATE_CONTENT_POLICY` | opt-in: read an unmanaged push's pack and refuse workflow changes, files outside a path scope, missing trailers, large files |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |

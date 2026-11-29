@@ -7,6 +7,7 @@ pub mod callers;
 pub mod config;
 pub mod content;
 pub mod ghapi;
+pub mod holds;
 pub mod lfs;
 pub mod limit;
 pub mod metrics;

@@ -175,6 +175,9 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// Unmanaged pushes may update only branches their caller created through gitgate (needs `state_dir`).
     pub branch_ownership: bool,
+    /// Approve-then-repush holds (needs `state_dir`), and the rules whose refusals become holds.
+    pub holds: bool,
+    pub hold_rules: Vec<Rule>,
     /// Serve the GitHub API leg (`/api/v3/...`, `/api/graphql`).
     pub api_leg: bool,
     /// The upstream GraphQL endpoint: `https://api.github.com/graphql`, or `https://<host>/api/graphql`.
@@ -248,6 +251,8 @@ impl Default for Config {
             rate_burst: 0,
             state_dir: None,
             branch_ownership: false,
+            holds: false,
+            hold_rules: vec![Rule::Protected],
             api_leg: false,
             api_graphql: "https://api.github.com/graphql".into(),
             api_read: crate::ghapi::default_read(),
@@ -490,6 +495,21 @@ impl Config {
         let state_dir = var("GITGATE_STATE_DIR").map(PathBuf::from);
         let content = crate::content::ContentPolicy::from_env(state_dir.as_deref())?;
         let branch_ownership = flag("GITGATE_UNMANAGED_BRANCH_OWNERSHIP", false)?;
+        let holds = flag("GITGATE_HOLDS", false)?;
+        if holds && state_dir.is_none() {
+            bail!("GITGATE_HOLDS needs GITGATE_STATE_DIR (where the holds are kept)");
+        }
+        let hold_rules = match var("GITGATE_HOLD_RULES") {
+            None => vec![Rule::Protected],
+            Some(_) => list("GITGATE_HOLD_RULES")
+                .iter()
+                .map(|r| {
+                    Rule::parse(r).with_context(|| {
+                        format!("GITGATE_HOLD_RULES: {r}: e.g. protected, tags, branches, deletes")
+                    })
+                })
+                .collect::<Result<_>>()?,
+        };
         if branch_ownership && state_dir.is_none() {
             bail!(
                 "GITGATE_UNMANAGED_BRANCH_OWNERSHIP needs GITGATE_STATE_DIR (where the ownership ledger is kept)"
@@ -523,6 +543,8 @@ impl Config {
             rate_burst: num("GITGATE_RATE_BURST", 0)?,
             state_dir,
             branch_ownership,
+            holds,
+            hold_rules,
             api_leg: flag("GITGATE_API_LEG", false)?,
             api_graphql,
             api_read: api_perms(

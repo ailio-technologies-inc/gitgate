@@ -43,6 +43,9 @@
   (`"kind":"api"`). The `token <secret>` authorization scheme is accepted for callers.
 - **Reload on `SIGHUP`**: `.env`, the callers file and the TLS files are read again and applied to new requests (revoke a
   caller, switch unmanaged pushes off, change policy) without a restart; caches, metrics, buckets and the ledger carry over.
+- **Approve-then-repush holds** (`GITGATE_HOLDS`, `GITGATE_HOLD_RULES`): an unmanaged push refused by a holdable rule
+  (protected branches by default) gets a hold id bound to the exact update; a managed caller approves it with
+  `POST /holds/<id>/approve` and the same push then lands once.
 - **Richer metrics**: request and upstream latency histograms by mode and service, bytes up and down, upstream status
   classes, token mints and failures, default-branch cache hits, and GitHub's remaining rate limit as a gauge.
 - **Fetch cache** (`GITGATE_CACHE_DIR`, `GITGATE_CACHE_MAX_BYTES`): a bare mirror per repository serves clones and fetches

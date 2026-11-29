@@ -157,6 +157,16 @@ impl Rule {
         }
     }
 
+    /// Any rule by its name (as [`Rule::as_str`] gives it).
+    pub fn parse(s: &str) -> Option<Rule> {
+        Some(match s {
+            "tags" => Rule::Tags,
+            "protected" => Rule::Protected,
+            "refs" => Rule::Refs,
+            _ => return Rule::parse_evaluable(s),
+        })
+    }
+
     /// The rules that may be put in report-only mode: the ones added after the first release, so they can be rolled out
     /// without breaking running agents.
     pub fn parse_evaluable(s: &str) -> Option<Rule> {

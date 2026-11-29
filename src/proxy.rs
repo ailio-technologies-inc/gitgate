@@ -205,6 +205,8 @@ pub struct State {
     pub limiter: Arc<Limiter>,
     /// The branch ownership ledger, when `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` is on.
     pub ledger: Option<Ledger>,
+    /// Approve-then-repush holds, when `GITGATE_HOLDS` is on.
+    pub holds: Option<crate::holds::Holds>,
     /// The GitHub API leg's state.
     pub ghapi: Arc<crate::ghapi::Leg>,
     /// The fetch cache, when `GITGATE_CACHE_DIR` is set.
@@ -261,6 +263,10 @@ impl State {
     pub fn try_new(cfg: Config) -> anyhow::Result<State> {
         let ledger = match (&cfg.state_dir, cfg.branch_ownership) {
             (Some(dir), true) => Some(Ledger::open(dir)?),
+            _ => None,
+        };
+        let holds = match (&cfg.state_dir, cfg.holds) {
+            (Some(dir), true) => Some(crate::holds::Holds::open(dir)?),
             _ => None,
         };
         let tls = match &cfg.tls {
@@ -363,6 +369,7 @@ impl State {
             audit: Arc::new(audit),
             limiter: Arc::new(Limiter::default()),
             ledger,
+            holds,
             ghapi: Arc::new(crate::ghapi::Leg::default()),
             cache,
             tls,
@@ -386,8 +393,10 @@ impl State {
             format!("{:?}", cfg.credential) != format!("{:?}", old.credential),
         );
         keep(
-            "GITGATE_STATE_DIR / GITGATE_UNMANAGED_BRANCH_OWNERSHIP",
-            cfg.state_dir != old.state_dir || cfg.branch_ownership != old.branch_ownership,
+            "GITGATE_STATE_DIR / GITGATE_UNMANAGED_BRANCH_OWNERSHIP / GITGATE_HOLDS",
+            cfg.state_dir != old.state_dir
+                || cfg.branch_ownership != old.branch_ownership
+                || cfg.holds != old.holds,
         );
         keep(
             "GITGATE_TLS_CERT_FILE / GITGATE_TLS_KEY_FILE",
@@ -411,6 +420,7 @@ impl State {
         cfg.credential = old.credential.clone();
         cfg.state_dir = old.state_dir.clone();
         cfg.branch_ownership = old.branch_ownership;
+        cfg.holds = old.holds;
         cfg.tls = old.tls.clone();
         cfg.audit = old.audit.clone();
         cfg.api = old.api.clone();
@@ -437,6 +447,7 @@ impl State {
             audit: self.audit.clone(),
             limiter: self.limiter.clone(),
             ledger: self.ledger.clone(),
+            holds: self.holds.clone(),
             ghapi: self.ghapi.clone(),
             cache: self.cache.clone(),
             lfs: self.lfs.clone(),
@@ -543,6 +554,8 @@ struct Push {
     /// branches it deletes that the caller owns (released once the upstream deletes them).
     claimed: Vec<String>,
     deleting: Vec<String>,
+    /// Refs let through by an approved hold, and the hold's id (used up once the ref lands).
+    approved: Vec<(String, String)>,
 }
 
 impl Push {
@@ -647,6 +660,28 @@ impl Push {
                 }
             })
             .collect();
+        if let Some(holds) = &state.holds
+            && !self.approved.is_empty()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let used: Vec<String> = self
+                .approved
+                .iter()
+                .filter(|(r, _)| {
+                    refs.iter()
+                        .any(|x| &x.reference == r && x.upstream == Some("ok"))
+                })
+                .map(|(_, id)| id.clone())
+                .collect();
+            let holds = holds.clone();
+            rt.spawn(async move {
+                for id in used {
+                    if let Err(e) = holds.consume(&id).await {
+                        tracing::error!(hold = id, "holds: {e:#}");
+                    }
+                }
+            });
+        }
         if let Some(ledger) = &state.ledger
             && (!self.claimed.is_empty() || !self.deleting.is_empty())
         {
@@ -742,6 +777,136 @@ fn in_band(
     res.headers_mut()
         .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
     res
+}
+
+/// Turns holdable refusals into holds: a ref whose exact update was approved passes (and is returned with the hold's id);
+/// any other holdable refusal is recorded as a hold and its reason says how to get it approved.
+async fn hold_or_pass(
+    holds: &crate::holds::Holds,
+    cfg: &Config,
+    p: &Push,
+    refused: Vec<Refusal>,
+) -> anyhow::Result<(Vec<Refusal>, Vec<(String, String)>)> {
+    let (mut still, mut approved) = (vec![], vec![]);
+    let now = crate::holds::now();
+    for mut f in refused {
+        let cmd = p.commands.iter().find(|c| c.reference == f.reference);
+        let (Some(c), true) = (cmd, cfg.hold_rules.contains(&f.rule)) else {
+            still.push(f);
+            continue;
+        };
+        let id = crate::holds::id(
+            &p.repo.to_ascii_lowercase(),
+            &c.reference,
+            &c.old,
+            &c.new,
+            &p.caller,
+        );
+        match holds.get(&id).await? {
+            Some(h) if h.usable(now) => {
+                tracing::info!(request_id = %p.request_id, hold = id, approved_by = h.approved_by.as_deref().unwrap_or(""), reference = %c.reference, "push let through by an approved hold");
+                approved.push((c.reference.clone(), id));
+                continue;
+            }
+            _ => {}
+        }
+        holds
+            .request(crate::holds::Hold {
+                id: id.clone(),
+                repo: p.repo.to_ascii_lowercase(),
+                reference: c.reference.clone(),
+                old: c.old.clone(),
+                new: c.new.clone(),
+                caller: p.caller.clone(),
+                reason: f.why.clone(),
+                created: now,
+                approved_by: None,
+                approved_at: None,
+                used: false,
+            })
+            .await?;
+        f.why = format!(
+            "{}; held for approval as {id}: ask an operator to approve it, then push the same commit again",
+            f.why
+        );
+        still.push(f);
+    }
+    Ok((still, approved))
+}
+
+/// `GET /holds` and `POST /holds/<id>/approve`, for managed callers.
+async fn serve_holds(
+    state: &State,
+    peer: SocketAddr,
+    req: &Request<Incoming>,
+    rid: &str,
+) -> Response<Body> {
+    let Some(holds) = &state.holds else {
+        return text(
+            StatusCode::NOT_FOUND,
+            "gitgate: holds are off (GITGATE_HOLDS)",
+        );
+    };
+    let ip = client_ip(peer.ip(), req.headers(), &state.cfg.trusted_proxies);
+    let caller = callers::identify(&state.cfg.callers, ip, presented(req.headers()).as_deref());
+    let Some(caller) = caller.filter(|c| c.managed) else {
+        let mut res = text(
+            StatusCode::UNAUTHORIZED,
+            "gitgate: holds are for managed callers",
+        );
+        res.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            "Basic realm=\"gitgate\"".parse().unwrap(),
+        );
+        return res;
+    };
+    let json = |status: StatusCode, v: serde_json::Value| {
+        let mut r = Response::new(full(format!("{v}\n")));
+        *r.status_mut() = status;
+        r.headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        r
+    };
+    let path = req.uri().path();
+    let result = match (req.method(), path.strip_prefix("/holds").unwrap_or("")) {
+        (&Method::GET, "" | "/") => holds
+            .open_holds()
+            .await
+            .map(|h| json(StatusCode::OK, serde_json::json!(h))),
+        (&Method::POST, rest) if rest.starts_with('/') && rest.ends_with("/approve") => {
+            let id = &rest[1..rest.len() - "/approve".len()];
+            match holds.approve(id, &caller.name).await {
+                Ok(Some(h)) => {
+                    tracing::info!(request_id = rid, hold = id, by = %caller.name, repo = %h.repo, reference = %h.reference, "hold approved");
+                    state.audit.write(&serde_json::json!({
+                        "time": crate::audit::rfc3339(SystemTime::now()),
+                        "kind": "hold_approval",
+                        "request_id": rid,
+                        "caller": caller.name,
+                        "ip": ip.to_string(),
+                        "hold": h,
+                    }));
+                    Ok(json(StatusCode::OK, serde_json::json!(h)))
+                }
+                Ok(None) => Ok(text(
+                    StatusCode::NOT_FOUND,
+                    format!("gitgate: no hold {id}"),
+                )),
+                Err(e) => Err(e),
+            }
+        }
+        _ => Ok(text(
+            StatusCode::NOT_FOUND,
+            "gitgate: GET /holds, POST /holds/<id>/approve",
+        )),
+    };
+    result.unwrap_or_else(|e| {
+        tracing::error!(request_id = rid, "holds: {e:#}");
+        text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gitgate: the holds store is unavailable",
+        )
+    })
 }
 
 /// The ownership rule for an unmanaged push: a branch claimed by another caller is refused; an existing branch nobody
@@ -929,6 +1094,9 @@ async fn serve(
         }
         _ => {}
     }
+    if path == "/holds" || path.starts_with("/holds/") {
+        return serve_holds(&state, peer, &req, rid).await;
+    }
     if crate::ghapi::is_api(&path) {
         return crate::ghapi::serve(state, peer, req, rid).await;
     }
@@ -1055,6 +1223,7 @@ async fn serve(
             evaluated: vec![],
             claimed: vec![],
             deleting: vec![],
+            approved: vec![],
         };
         let capabilities = match parsed {
             Commands::Complete {
@@ -1150,6 +1319,23 @@ async fn serve(
             }
             p.evaluated = evaluated;
             let mut refused = refused;
+            if let Some(holds) = &state.holds
+                && !refused.is_empty()
+            {
+                match hold_or_pass(holds, &state.cfg, &p, refused).await {
+                    Ok((still, approved)) => {
+                        refused = still;
+                        p.approved = approved;
+                    }
+                    Err(e) => {
+                        tracing::error!(request_id = rid, "holds: {e:#}");
+                        return text(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "unmanaged: the holds store is unavailable, so the push is refused; try again shortly",
+                        );
+                    }
+                }
+            }
             if refused.is_empty()
                 && let Some(content) = &state.content
             {
