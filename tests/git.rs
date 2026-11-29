@@ -1,46 +1,103 @@
 //! gitgate as it runs, with real git: a local `git http-backend` stands in for GitHub (and a stand-in API names the default
 //! branch). The stand-in refuses anything without gitgate's token, so every push that lands went through gitgate.
 
+use base64::Engine;
 use bytes::Bytes;
 use gitgate::{
-    config::{Access, Config, Credential, Mode},
+    callers::from_mode_settings,
+    config::{Config, Credential, Mode},
     pkt::Policy,
     proxy::State,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, body::Incoming};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command};
 
 const TOKEN: &str = "upstream-token";
 const OWNER: &str = "acme";
 
+/// The stand-in GitHub: git over `git http-backend`, and the few API calls gitgate makes.
+struct Stand {
+    root: std::path::PathBuf,
+    /// Tokens the stand-in App minted: the token, when, and the mint request's body.
+    minted: Mutex<Vec<(String, Instant, serde_json::Value)>>,
+    /// For how long a just-minted token is refused (GitHub's fresh-token lag).
+    lag: Duration,
+}
+
+impl Stand {
+    fn token_ok(&self, t: &str) -> Option<bool> {
+        if t == TOKEN {
+            return Some(true);
+        }
+        let minted = self.minted.lock().unwrap();
+        let (_, at, _) = minted.iter().find(|(m, _, _)| m == t)?;
+        Some(at.elapsed() >= self.lag)
+    }
+}
+
+fn reply(status: u16, body: impl Into<Bytes>) -> Result<Response<Full<Bytes>>, hyper::Error> {
+    Ok(Response::builder()
+        .status(status)
+        .body(Full::new(body.into()))
+        .unwrap())
+}
+
 async fn upstream(
     req: Request<Incoming>,
-    root: Arc<std::path::PathBuf>,
+    stand: Arc<Stand>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    let expect_basic = format!(
-        "Basic {}",
-        base64_encode(&format!("x-access-token:{TOKEN}"))
-    );
     let auth = req
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    if auth != expect_basic && auth != format!("Bearer {TOKEN}") {
-        return Ok(Response::builder()
-            .status(401)
-            .body(Full::new(Bytes::new()))
-            .unwrap());
-    }
     let path = req.uri().path().to_string();
+    let presented = if let Some(b) = auth.strip_prefix("Basic ") {
+        let raw = String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(b)
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        raw.strip_prefix("x-access-token:")
+            .unwrap_or("")
+            .to_string()
+    } else {
+        auth.strip_prefix("Bearer ").unwrap_or("").to_string()
+    };
+    // The App's own calls are signed with a JWT (three dot-separated parts).
+    if presented.split('.').count() == 3 {
+        if path == format!("/orgs/{OWNER}/installation") {
+            return reply(200, r#"{"id":1}"#);
+        }
+        if path == "/app/installations/1/access_tokens" {
+            let body: serde_json::Value =
+                serde_json::from_slice(&req.into_body().collect().await?.to_bytes())
+                    .unwrap_or_default();
+            let mut minted = stand.minted.lock().unwrap();
+            let t = format!("minted-{}", minted.len());
+            minted.push((t.clone(), Instant::now(), body));
+            return reply(201, format!(r#"{{"token":"{t}"}}"#));
+        }
+        return reply(401, "");
+    }
+    match stand.token_ok(&presented) {
+        None => return reply(401, ""),
+        // GitHub says "Repository not found" for a token it has not caught up with.
+        Some(false) => return reply(404, "Repository not found."),
+        Some(true) => {}
+    }
     if path.starts_with("/repos/") {
-        return Ok(Response::new(Full::new(Bytes::from(
-            r#"{"default_branch":"trunk"}"#,
-        ))));
+        return reply(200, r#"{"default_branch":"trunk"}"#);
     }
     let query = req.uri().query().unwrap_or("").to_string();
     let method = req.method().to_string();
@@ -61,7 +118,7 @@ async fn upstream(
         .arg("http-backend")
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
-        .env("GIT_PROJECT_ROOT", root.as_path())
+        .env("GIT_PROJECT_ROOT", stand.root.as_path())
         .env("GIT_HTTP_EXPORT_ALL", "1")
         .env("REMOTE_USER", "gitgate")
         .env("PATH_INFO", &path)
@@ -95,7 +152,6 @@ async fn upstream(
 }
 
 fn base64_encode(s: &str) -> String {
-    use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(s)
 }
 
@@ -149,10 +205,17 @@ struct World {
     root: std::path::PathBuf,
     port: u16,
     upstream_port: u16,
+    #[allow(dead_code)]
+    stand: Arc<Stand>,
+    state: Arc<State>,
 }
 
 impl World {
     async fn new(tune: impl FnOnce(&mut Config)) -> World {
+        World::with_lag(Duration::ZERO, tune).await
+    }
+
+    async fn with_lag(lag: Duration, tune: impl FnOnce(&mut Config)) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let bare = root.join(OWNER).join("demo.git");
@@ -181,8 +244,13 @@ impl World {
             .await
             .0
         );
-        let r = Arc::new(root.clone());
-        let up = listen(move |req| upstream(req, r.clone())).await;
+        let stand = Arc::new(Stand {
+            root: root.clone(),
+            minted: Mutex::new(vec![]),
+            lag,
+        });
+        let s = stand.clone();
+        let up = listen(move |req| upstream(req, s.clone())).await;
         let mut cfg = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             upstream: format!("http://127.0.0.1:{up}"),
@@ -193,31 +261,26 @@ impl World {
                 file: None,
             },
             default_mode: Mode::Unmanaged,
-            managed: Access {
-                from: vec!["127.0.0.1/32".parse().unwrap()],
-                secret: None,
-            },
-            unmanaged: Access::default(),
+            callers: from_mode_settings(vec!["127.0.0.1/32".parse().unwrap()], None, vec![], None),
             trusted_proxies: vec![],
             policy: Policy::default(),
             user_agent: "Mozilla/5.0".into(),
             max_command_bytes: 1 << 20,
             upstream_timeout: Duration::from_secs(60),
-            log_json: false,
+            ..Config::default()
         };
         tune(&mut cfg);
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
-        tokio::spawn(gitgate::serve(
-            l,
-            Arc::new(State::new(cfg)),
-            std::future::pending(),
-        ));
+        let state = Arc::new(State::new(cfg));
+        tokio::spawn(gitgate::serve(l, state.clone(), std::future::pending()));
         World {
             _dir: dir,
             root,
             port,
             upstream_port: up,
+            stand,
+            state,
         }
     }
 
@@ -318,14 +381,7 @@ async fn a_url_without_a_mode_takes_the_default() {
 async fn callers_are_admitted_by_network_or_secret_and_unmanaged_never_reaches_managed() {
     // Nobody by address; unmanaged by its secret only.
     let w = World::new(|c| {
-        c.managed = Access {
-            from: vec![],
-            secret: Some("m-secret".into()),
-        };
-        c.unmanaged = Access {
-            from: vec![],
-            secret: Some("u-secret".into()),
-        };
+        c.callers = from_mode_settings(vec![], Some("m-secret"), vec![], Some("u-secret"));
     })
     .await;
     let with = |s: &str, mode: &str| w.url(mode).replace("http://", &format!("http://x:{s}@"));
@@ -446,4 +502,227 @@ fn the_binary_answers_version_and_help_without_starting() {
         .output()
         .unwrap();
     assert!(!out.status.success());
+}
+
+/// The audit records in `path`, waiting (briefly) until there are at least `n`.
+async fn audit(path: &Path, n: usize) -> Vec<serde_json::Value> {
+    for _ in 0..100 {
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        if lines.len() >= n {
+            return lines;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("fewer than {n} audit records in {}", path.display());
+}
+
+fn callers_file(dir: &Path, text: &str) -> Vec<gitgate::callers::Caller> {
+    let p = dir.join("callers.toml");
+    std::fs::write(&p, text).unwrap();
+    gitgate::callers::load(&p).unwrap()
+}
+
+fn sha(s: &str) -> String {
+    gitgate::callers::sha256_hex(s)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn named_callers_are_told_apart_in_the_audit_log_and_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    let callers = callers_file(
+        dir.path(),
+        &format!(
+            "[[caller]]\nname = \"agent-a\"\nsecret_sha256 = \"{}\"\n\n[[caller]]\nname = \"agent-b\"\nsecret_sha256 = \"{}\"\n\n\
+             [[caller]]\nname = \"ops\"\nsecret_sha256 = \"{}\"\nmodes = [\"managed\"]\n\n\
+             [[caller]]\nname = \"old\"\nsecret_sha256 = \"{}\"\nrevoked = true\n",
+            sha("sa"),
+            sha("sb"),
+            sha("so"),
+            sha("sold")
+        ),
+    );
+    let w = World::new(|c| {
+        c.callers = callers;
+        c.audit.file = Some(log.clone());
+    })
+    .await;
+    let as_ = |s: &str, mode: &str| w.url(mode).replace("http://", &format!("http://x:{s}@"));
+    let (ok, err) = w.push(&as_("sa", "unmanaged"), &["HEAD:agent-a/one"]).await;
+    assert!(ok, "{err}");
+    let (ok, err) = w.push(&as_("sb", "unmanaged"), &["HEAD:main"]).await;
+    assert!(!ok);
+    assert!(
+        err.contains("main is protected; push a branch of your own"),
+        "{err}"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(
+        !git(tmp.path(), &["ls-remote", &as_("sa", "managed")])
+            .await
+            .0,
+        "agent-a is unmanaged only"
+    );
+    assert!(
+        !git(tmp.path(), &["ls-remote", &as_("sold", "unmanaged")])
+            .await
+            .0,
+        "revoked"
+    );
+    let (ok, err) = w.push(&as_("so", "managed"), &["HEAD:main"]).await;
+    assert!(ok, "{err}");
+
+    let recs = audit(&log, 3).await;
+    let a = &recs[0];
+    assert_eq!(a["caller"], "agent-a");
+    assert_eq!(a["mode"], "unmanaged");
+    assert_eq!(a["repo"], "acme/demo");
+    assert_eq!(a["decision"], "forwarded");
+    assert_eq!(a["outcome"], "accepted");
+    assert_eq!(a["refs"][0]["ref"], "refs/heads/agent-a/one");
+    assert_eq!(a["refs"][0]["upstream"], "ok");
+    assert_eq!(a["refs"][0]["new"], w.head("agent-a/one").await.unwrap());
+    assert!(a["bytes_up"].as_u64().unwrap() > 0 && a["bytes_down"].as_u64().unwrap() > 0);
+    let b = &recs[1];
+    assert_eq!(
+        (&b["caller"], &b["decision"], &b["outcome"]),
+        (&"agent-b".into(), &"refused".into(), &"refused".into())
+    );
+    assert!(
+        b["refs"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("main is protected")
+    );
+    assert_eq!(
+        (&recs[2]["caller"], &recs[2]["mode"], &recs[2]["outcome"]),
+        (&"ops".into(), &"managed".into(), &"accepted".into())
+    );
+
+    let m = w.state.metrics.render();
+    for line in [
+        "gitgate_pushes_total{mode=\"unmanaged\",caller=\"agent-a\",outcome=\"accepted\"} 1",
+        "gitgate_pushes_total{mode=\"unmanaged\",caller=\"agent-b\",outcome=\"refused\"} 1",
+        "gitgate_pushes_total{mode=\"managed\",caller=\"ops\",outcome=\"accepted\"} 1",
+    ] {
+        assert!(m.contains(line), "{line}\n{m}");
+    }
+    assert!(
+        w.state
+            .metrics
+            .get("gitgate_refused_callers_total", &[("mode", "managed")])
+            >= 1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_the_upstream_rejects_is_counted_as_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    let w = World::new(|c| c.audit.file = Some(log.clone())).await;
+    // The stand-in's own hook declines one branch, as branch protection or a ruleset would on GitHub.
+    let hook = w.root.join(OWNER).join("demo.git/hooks/update");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ncase \"$1\" in refs/heads/blocked*) echo declined >&2; exit 1;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (ok, err) = w
+        .push(&w.url("unmanaged"), &["HEAD:blocked", "HEAD:fine"])
+        .await;
+    assert!(!ok);
+    assert!(err.contains("blocked"), "{err}");
+    let (ok, _) = w.push(&w.url("managed"), &["HEAD:blocked-too"]).await;
+    assert!(!ok);
+    let recs = audit(&log, 2).await;
+    assert_eq!(recs[0]["outcome"], "partial", "{}", recs[0]);
+    let refs = recs[0]["refs"].as_array().unwrap();
+    let by = |r: &str| refs.iter().find(|x| x["ref"] == r).unwrap().clone();
+    assert_eq!(by("refs/heads/blocked")["upstream"], "ng");
+    assert_eq!(by("refs/heads/blocked")["upstream_reason"], "hook declined");
+    assert_eq!(by("refs/heads/fine")["upstream"], "ok");
+    assert_eq!(recs[1]["outcome"], "rejected");
+    let m = w.state.metrics.render();
+    assert!(
+        m.contains("gitgate_ref_updates_total{mode=\"unmanaged\",outcome=\"ng\"} 1"),
+        "{m}"
+    );
+    assert!(
+        m.contains("gitgate_ref_updates_total{mode=\"unmanaged\",outcome=\"ok\"} 1"),
+        "{m}"
+    );
+    assert!(m.contains("outcome=\"rejected\"} 1"), "{m}");
+}
+
+/// A throwaway App key, or None when openssl is missing.
+fn app_key() -> Option<String> {
+    let out = std::process::Command::new("openssl")
+        .args(["genrsa", "-traditional", "2048"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).unwrap())
+}
+
+fn app(key: String) -> Credential {
+    Credential::App {
+        id: "1".into(),
+        key_pem: key,
+        installation_id: None,
+        permissions: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_token_the_upstream_has_not_caught_up_with_is_retried() {
+    let Some(key) = app_key() else { return };
+    let w = World::with_lag(Duration::from_millis(1200), |c| c.credential = app(key)).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let t = Instant::now();
+    let (ok, err) = git(tmp.path(), &["clone", "-q", &w.url("managed"), "x"]).await;
+    assert!(ok, "{err}");
+    assert!(t.elapsed() >= Duration::from_millis(1000));
+    assert!(w.state.metrics.get("gitgate_token_retries_total", &[]) >= 1);
+    // A clone later reuses the token, which the upstream now honours.
+    let (ok, err) = git(tmp.path(), &["clone", "-q", &w.url("managed"), "y"]).await;
+    assert!(ok, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn responses_carry_a_request_id() {
+    let w = World::new(|_| {}).await;
+    let client = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        .build_http::<Full<Bytes>>();
+    let res = client
+        .request(
+            Request::get(format!(
+                "{}/info/refs?service=git-upload-pack",
+                w.url("managed")
+            ))
+            .header("x-request-id", "abc-123")
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.headers()["x-request-id"], "abc-123");
+    let res = client
+        .request(
+            Request::get(format!(
+                "{}/info/refs?service=git-upload-pack",
+                w.url("managed")
+            ))
+            .header("x-request-id", "no spaces allowed")
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.headers()["x-request-id"].len(), 16);
 }

@@ -1,6 +1,6 @@
 //! Every setting comes from the environment (a `.env` file is read first when present). See `.env.example`.
 
-use crate::pkt::Policy;
+use crate::{audit::Sinks, callers::Caller, pkt::Policy};
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
@@ -67,13 +67,6 @@ impl std::fmt::Debug for Credential {
     }
 }
 
-/// Who may use a mode: callers from these networks, or callers presenting this secret.
-#[derive(Debug, Clone, Default)]
-pub struct Access {
-    pub from: Vec<IpNet>,
-    pub secret: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub listen: SocketAddr,
@@ -86,8 +79,8 @@ pub struct Config {
     pub credential: Credential,
     /// The mode of a URL that names none.
     pub default_mode: Mode,
-    pub managed: Access,
-    pub unmanaged: Access,
+    /// Who may call, and as whom: `GITGATE_CALLERS_FILE` and the mode-wide `*_FROM` / `*_SECRET` settings.
+    pub callers: Vec<Caller>,
     /// Proxies whose `X-Forwarded-For` is believed for the caller's address.
     pub trusted_proxies: Vec<IpNet>,
     pub policy: Policy,
@@ -96,6 +89,33 @@ pub struct Config {
     pub max_command_bytes: usize,
     pub upstream_timeout: Duration,
     pub log_json: bool,
+    /// Where push audit records go besides the log.
+    pub audit: Sinks,
+}
+
+impl Default for Config {
+    /// Defaults as documented, with no credential and no callers (for tests and embedding).
+    fn default() -> Config {
+        Config {
+            listen: "127.0.0.1:8080".parse().unwrap(),
+            upstream: "https://github.com".into(),
+            api: "https://api.github.com".into(),
+            owners: vec![],
+            credential: Credential::Token {
+                value: None,
+                file: None,
+            },
+            default_mode: Mode::Unmanaged,
+            callers: vec![],
+            trusted_proxies: vec![],
+            policy: Policy::default(),
+            user_agent: BROWSER_UA.into(),
+            max_command_bytes: 1024 * 1024,
+            upstream_timeout: Duration::from_secs(600),
+            log_json: false,
+            audit: Sinks::default(),
+        }
+    }
 }
 
 fn var(name: &str) -> Option<String> {
@@ -159,6 +179,21 @@ fn num<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
             .parse()
             .map_err(|_| anyhow::anyhow!("{name}={v}: not a number")),
     }
+}
+
+/// The callers file's callers, then the callers the mode-wide settings stand for.
+fn load_callers() -> Result<Vec<Caller>> {
+    let mut callers = match var("GITGATE_CALLERS_FILE") {
+        Some(path) => crate::callers::load(std::path::Path::new(&path))?,
+        None => vec![],
+    };
+    callers.extend(crate::callers::from_mode_settings(
+        nets("GITGATE_MANAGED_FROM")?,
+        secret("GITGATE_MANAGED_SECRET")?.as_deref(),
+        nets("GITGATE_UNMANAGED_FROM")?,
+        secret("GITGATE_UNMANAGED_SECRET")?.as_deref(),
+    ));
+    Ok(callers)
 }
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -228,20 +263,18 @@ impl Config {
             owners: list("GITGATE_OWNERS"),
             credential,
             default_mode,
-            managed: Access {
-                from: nets("GITGATE_MANAGED_FROM")?,
-                secret: secret("GITGATE_MANAGED_SECRET")?,
-            },
-            unmanaged: Access {
-                from: nets("GITGATE_UNMANAGED_FROM")?,
-                secret: secret("GITGATE_UNMANAGED_SECRET")?,
-            },
+            callers: load_callers()?,
             trusted_proxies: nets("GITGATE_TRUSTED_PROXIES")?,
             policy,
             user_agent: var("GITGATE_USER_AGENT").unwrap_or_else(|| BROWSER_UA.into()),
             max_command_bytes: num("GITGATE_MAX_COMMAND_BYTES", 1024 * 1024)?,
             upstream_timeout: Duration::from_secs(num("GITGATE_UPSTREAM_TIMEOUT_SECS", 600)?),
             log_json: var("GITGATE_LOG_FORMAT").as_deref() == Some("json"),
+            audit: Sinks {
+                file: var("GITGATE_AUDIT_FILE").map(PathBuf::from),
+                webhook: var("GITGATE_AUDIT_WEBHOOK"),
+                webhook_secret: secret("GITGATE_AUDIT_WEBHOOK_SECRET")?,
+            },
         })
     }
 }

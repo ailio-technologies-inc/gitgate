@@ -133,7 +133,8 @@ pub fn app_jwt(app_id: &str, key_pem: &str, now: u64) -> Result<String> {
 #[derive(Default)]
 struct Cache {
     installations: HashMap<String, u64>,
-    tokens: HashMap<u64, (String, Instant)>,
+    /// The token, when it expires, and when it was minted.
+    tokens: HashMap<u64, (String, Instant, Instant)>,
     file: Option<(String, Instant)>,
 }
 
@@ -142,6 +143,22 @@ pub struct Tokens {
     credential: Credential,
     cache: Mutex<Cache>,
 }
+
+/// A token and, for a minted one, when it was minted.
+#[derive(Debug, Clone)]
+pub struct Minted {
+    pub value: String,
+    pub minted: Option<Instant>,
+}
+
+impl Minted {
+    /// GitHub can answer 401 or 404 for a few seconds after an installation token is minted.
+    pub fn fresh(&self) -> bool {
+        self.minted.is_some_and(|at| at.elapsed() < FRESH)
+    }
+}
+
+const FRESH: Duration = Duration::from_secs(30);
 
 /// GitHub's installation tokens last an hour; gitgate renews one with ten minutes left.
 const TOKEN_LIFE: Duration = Duration::from_secs(55 * 60);
@@ -157,12 +174,22 @@ impl Tokens {
 
     /// A token for repositories of `owner`.
     pub async fn get(&self, api: &Api, owner: &str) -> Result<String> {
+        Ok(self.token(api, owner, false).await?.value)
+    }
+
+    /// A token for repositories of `owner`; with `renew`, a newly minted one (a fixed token is never renewed).
+    pub async fn token(&self, api: &Api, owner: &str, renew: bool) -> Result<Minted> {
         match &self.credential {
-            Credential::Token { value: Some(v), .. } => Ok(v.clone()),
-            Credential::Token { value: None, file } => {
-                self.read_token_file(file.as_ref().context("no token")?)
-                    .await
-            }
+            Credential::Token { value: Some(v), .. } => Ok(Minted {
+                value: v.clone(),
+                minted: None,
+            }),
+            Credential::Token { value: None, file } => Ok(Minted {
+                value: self
+                    .read_token_file(file.as_ref().context("no token")?)
+                    .await?,
+                minted: None,
+            }),
             Credential::App {
                 id,
                 key_pem,
@@ -202,10 +229,14 @@ impl Tokens {
                             i
                         }
                     };
-                if let Some((t, until)) = cache.tokens.get(&installation)
+                if let Some((t, until, at)) = cache.tokens.get(&installation)
                     && until.saturating_duration_since(Instant::now()) > RENEW_BEFORE
+                    && !renew
                 {
-                    return Ok(t.clone());
+                    return Ok(Minted {
+                        value: t.clone(),
+                        minted: Some(*at),
+                    });
                 }
                 let jwt = app_jwt(id, key_pem, now())?;
                 let body = permissions
@@ -225,10 +256,14 @@ impl Tokens {
                     .context("no token in the answer")?
                     .to_string();
                 tracing::info!(installation, "minted an installation token");
+                let at = Instant::now();
                 cache
                     .tokens
-                    .insert(installation, (t.clone(), Instant::now() + TOKEN_LIFE));
-                Ok(t)
+                    .insert(installation, (t.clone(), at + TOKEN_LIFE, at));
+                Ok(Minted {
+                    value: t,
+                    minted: Some(at),
+                })
             }
         }
     }

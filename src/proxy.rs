@@ -1,9 +1,13 @@
 //! The request path: route, admit, (for an unmanaged push) read and check the commands, then stream to the upstream.
 
 use crate::{
-    config::{Access, Config, Mode},
-    pkt::{self, Commands},
-    upstream::{Api, Body, HttpClient, Tokens, full},
+    audit::{self, Audit},
+    callers::{self, Caller},
+    config::{Config, Mode},
+    metrics::Metrics,
+    pkt::{self, Command, Commands},
+    report::{Report, Watch},
+    upstream::{Api, Body, HttpClient, Minted, Tokens, full},
 };
 use base64::Engine;
 use bytes::{Bytes, BytesMut};
@@ -20,7 +24,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::Mutex;
 
@@ -133,61 +137,22 @@ pub fn presented(headers: &HeaderMap) -> Option<String> {
     v.strip_prefix("Bearer ").map(|t| t.trim().to_string())
 }
 
-fn eq_ct(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
-}
-
-fn grants(access: &Access, ip: IpAddr, secret: Option<&str>) -> bool {
-    access.from.iter().any(|n| n.contains(&ip))
-        || matches!((&access.secret, secret), (Some(want), Some(got)) if eq_ct(want, got))
+/// Who is calling, if anyone gitgate knows, and whether that caller may use `mode`.
+pub fn identify<'a>(
+    cfg: &'a Config,
+    mode: Mode,
+    ip: IpAddr,
+    secret: Option<&str>,
+) -> Result<&'a Caller, Option<&'a Caller>> {
+    match callers::identify(&cfg.callers, ip, secret) {
+        Some(c) if c.may(mode) => Ok(c),
+        other => Err(other),
+    }
 }
 
 /// Whether a caller may use a mode. Whatever admits managed also admits unmanaged.
 pub fn admitted(cfg: &Config, mode: Mode, ip: IpAddr, secret: Option<&str>) -> bool {
-    grants(&cfg.managed, ip, secret)
-        || (mode == Mode::Unmanaged && grants(&cfg.unmanaged, ip, secret))
-}
-
-#[derive(Default)]
-pub struct Metrics {
-    pub requests: [AtomicU64; 2],
-    pub pushes: [AtomicU64; 2],
-    pub refused_pushes: AtomicU64,
-    pub refused_callers: AtomicU64,
-    pub upstream_errors: AtomicU64,
-}
-
-impl Metrics {
-    pub fn render(&self) -> String {
-        let mut s = String::new();
-        for (i, m) in ["managed", "unmanaged"].iter().enumerate() {
-            s += &format!(
-                "gitgate_requests_total{{mode=\"{m}\"}} {}\n",
-                self.requests[i].load(Relaxed)
-            );
-            s += &format!(
-                "gitgate_pushes_total{{mode=\"{m}\"}} {}\n",
-                self.pushes[i].load(Relaxed)
-            );
-        }
-        s += &format!(
-            "gitgate_refused_pushes_total {}\n",
-            self.refused_pushes.load(Relaxed)
-        );
-        s += &format!(
-            "gitgate_refused_callers_total {}\n",
-            self.refused_callers.load(Relaxed)
-        );
-        s += &format!(
-            "gitgate_upstream_errors_total {}\n",
-            self.upstream_errors.load(Relaxed)
-        );
-        s
-    }
+    identify(cfg, mode, ip, secret).is_ok()
 }
 
 pub struct State {
@@ -196,10 +161,12 @@ pub struct State {
     pub api: Api,
     pub tokens: Tokens,
     pub metrics: Metrics,
+    pub audit: Audit,
     defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
 }
 
 impl State {
+    /// Builds the state and starts the audit sinks (inside a Tokio runtime).
     pub fn new(cfg: Config) -> State {
         let client = crate::upstream::client();
         let api = Api {
@@ -208,12 +175,54 @@ impl State {
             client: client.clone(),
         };
         let tokens = Tokens::new(cfg.credential.clone());
+        let audit = Audit::start(&cfg.audit, client.clone(), cfg.user_agent.clone());
+        let metrics = Metrics::default();
+        for (name, help) in [
+            (
+                "gitgate_requests_total",
+                "Git requests admitted, by mode and caller.",
+            ),
+            (
+                "gitgate_refused_callers_total",
+                "Requests from callers not admitted to the mode.",
+            ),
+            (
+                "gitgate_pushes_total",
+                "Pushes by mode, caller and outcome: accepted, partial, rejected (upstream), refused (gitgate), failed.",
+            ),
+            (
+                "gitgate_ref_updates_total",
+                "Ref updates by mode and outcome: ok and ng as the upstream reported them, refused by gitgate.",
+            ),
+            ("gitgate_refused_pushes_total", "Pushes gitgate refused."),
+            (
+                "gitgate_upstream_errors_total",
+                "Upstream requests that failed or timed out.",
+            ),
+            (
+                "gitgate_token_retries_total",
+                "Ref advertisements asked again because a just-minted token was not honoured yet.",
+            ),
+        ] {
+            metrics.help(name, help);
+        }
+        for m in ["managed", "unmanaged"] {
+            metrics.add("gitgate_refused_callers_total", &[("mode", m)], 0);
+        }
+        for name in [
+            "gitgate_refused_pushes_total",
+            "gitgate_upstream_errors_total",
+            "gitgate_token_retries_total",
+        ] {
+            metrics.add(name, &[], 0);
+        }
         State {
             cfg,
             client,
             api,
             tokens,
-            metrics: Metrics::default(),
+            metrics,
+            audit,
             defaults: Mutex::new(HashMap::new()),
         }
     }
@@ -281,7 +290,238 @@ fn is_git_ua(ua: &str) -> bool {
     })
 }
 
+/// The caller's `X-Request-Id` when it is short and plain, else a new random one.
+pub fn request_id(headers: &HeaderMap) -> String {
+    if let Some(v) = headers.get("x-request-id").and_then(|v| v.to_str().ok())
+        && !v.is_empty()
+        && v.len() <= 64
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return v.to_string();
+    }
+    let mut b = [0u8; 8];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A push as gitgate saw it, for the audit log.
+struct Push {
+    request_id: String,
+    caller: String,
+    ip: IpAddr,
+    mode: Mode,
+    repo: String,
+    started: Instant,
+    commands: Vec<Command>,
+}
+
+impl Push {
+    fn record(
+        &self,
+        decision: &'static str,
+        reason: Option<String>,
+        refs: Vec<audit::Ref>,
+        outcome: &'static str,
+    ) -> audit::Record {
+        audit::Record {
+            time: audit::rfc3339(SystemTime::now()),
+            request_id: self.request_id.clone(),
+            caller: self.caller.clone(),
+            ip: self.ip.to_string(),
+            mode: self.mode.as_str(),
+            repo: self.repo.clone(),
+            decision,
+            reason,
+            outcome,
+            status: None,
+            unpack: None,
+            refs,
+            bytes_up: 0,
+            bytes_down: 0,
+            ms: self.started.elapsed().as_millis() as u64,
+        }
+    }
+
+    /// gitgate refused the push: nothing went upstream.
+    fn refused(&self, state: &State, why: &str, refused: &[(String, String)]) {
+        let refs = self
+            .commands
+            .iter()
+            .map(|c| audit::Ref {
+                reference: c.reference.clone(),
+                old: c.old.clone(),
+                new: c.new.clone(),
+                decision: "refused",
+                reason: refused
+                    .iter()
+                    .find(|(r, _)| r == &c.reference)
+                    .map(|(_, w)| w.clone()),
+                upstream: None,
+                upstream_reason: None,
+            })
+            .collect();
+        let m = self.mode.as_str();
+        state.metrics.inc("gitgate_refused_pushes_total", &[]);
+        state.metrics.inc(
+            "gitgate_pushes_total",
+            &[
+                ("mode", m),
+                ("caller", &self.caller),
+                ("outcome", "refused"),
+            ],
+        );
+        state.metrics.add(
+            "gitgate_ref_updates_total",
+            &[("mode", m), ("outcome", "refused")],
+            self.commands.len() as u64,
+        );
+        state
+            .audit
+            .record(&self.record("refused", Some(why.to_string()), refs, "refused"));
+    }
+
+    /// The push went upstream; the upstream's report (if any) says what became of each ref.
+    fn forwarded(
+        &self,
+        state: &State,
+        status: u16,
+        report: Option<Report>,
+        bytes_up: u64,
+        bytes_down: u64,
+        completed: bool,
+    ) {
+        let report = report.unwrap_or_default();
+        let refs: Vec<audit::Ref> = self
+            .commands
+            .iter()
+            .map(|c| {
+                let (upstream, upstream_reason) = match report.status(&c.reference) {
+                    Some(Ok(())) => (Some("ok"), None),
+                    Some(Err(why)) => (Some("ng"), Some(why.clone())),
+                    None => (None, None),
+                };
+                audit::Ref {
+                    reference: c.reference.clone(),
+                    old: c.old.clone(),
+                    new: c.new.clone(),
+                    decision: "forwarded",
+                    reason: None,
+                    upstream,
+                    upstream_reason,
+                }
+            })
+            .collect();
+        let unpack_ok = report.unpack.as_deref() == Some("ok");
+        let outcome = if status == 200 {
+            audit::outcome(&refs, unpack_ok)
+        } else {
+            "failed"
+        };
+        let m = self.mode.as_str();
+        state.metrics.inc(
+            "gitgate_pushes_total",
+            &[("mode", m), ("caller", &self.caller), ("outcome", outcome)],
+        );
+        for r in &refs {
+            if let Some(u) = r.upstream {
+                state
+                    .metrics
+                    .inc("gitgate_ref_updates_total", &[("mode", m), ("outcome", u)]);
+            }
+        }
+        let mut rec = self.record("forwarded", None, refs, outcome);
+        rec.status = Some(status);
+        rec.unpack = report.unpack.clone();
+        rec.bytes_up = bytes_up;
+        rec.bytes_down = bytes_down;
+        if !completed {
+            rec.reason = Some("the response did not reach its end".into());
+        } else if let Some(e) = report.errors.first() {
+            rec.reason = Some(e.clone());
+        }
+        state.audit.record(&rec);
+        if outcome != "accepted" {
+            let ng: Vec<_> = rec
+                .refs
+                .iter()
+                .filter(|r| r.upstream != Some("ok"))
+                .map(|r| {
+                    format!(
+                        "{} ({})",
+                        r.reference,
+                        r.upstream_reason.as_deref().unwrap_or("no report")
+                    )
+                })
+                .collect();
+            tracing::info!(request_id = %self.request_id, caller = %self.caller, repo = %self.repo, outcome, refs = ?ng, "push not accepted upstream");
+        }
+    }
+}
+
+/// A push's response to the caller with git's own per-ref report (`! [remote rejected] <ref> (<why>)`).
+fn in_band(
+    commands: &[Command],
+    capabilities: &[String],
+    refused: &[(String, String)],
+    banner: &str,
+) -> Response<Body> {
+    let report = pkt::refusal_report(commands, capabilities, refused, banner);
+    let mut res = Response::new(full(report));
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "application/x-git-receive-pack-result".parse().unwrap(),
+    );
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+    res
+}
+
+/// Reads a push body up to the end of its command section (at most `cap` bytes).
+async fn read_head(body: &mut Incoming, cap: usize) -> Result<(BytesMut, Commands), hyper::Error> {
+    let mut buf = BytesMut::new();
+    loop {
+        match pkt::read_commands(&buf) {
+            Commands::Incomplete if buf.len() > cap => {
+                return Ok((buf, Commands::Invalid("push commands too large".into())));
+            }
+            Commands::Incomplete => match body.frame().await {
+                Some(Ok(f)) => {
+                    if let Ok(d) = f.into_data() {
+                        buf.extend_from_slice(&d);
+                    }
+                }
+                Some(Err(e)) => return Err(e),
+                None => {
+                    return Ok((
+                        buf,
+                        Commands::Invalid("the push ended inside its commands".into()),
+                    ));
+                }
+            },
+            done => return Ok((buf, done)),
+        }
+    }
+}
+
+/// Delays before re-asking for a ref advertisement the upstream refused right after a token was minted.
+const FRESH_RETRIES_MS: [u64; 4] = [500, 1000, 2000, 4000];
+
 pub async fn handle(state: Arc<State>, peer: SocketAddr, req: Request<Incoming>) -> Response<Body> {
+    let rid = request_id(req.headers());
+    let mut res = serve(state, peer, req, &rid).await;
+    if let Ok(v) = rid.parse() {
+        res.headers_mut().insert("x-request-id", v);
+    }
+    res
+}
+
+async fn serve(
+    state: Arc<State>,
+    peer: SocketAddr,
+    req: Request<Incoming>,
+    rid: &str,
+) -> Response<Body> {
     let path = req.uri().path().to_string();
     match (req.method(), path.as_str()) {
         (&Method::GET, "/healthz") => return text(StatusCode::OK, "ok"),
@@ -296,7 +536,12 @@ pub async fn handle(state: Arc<State>, peer: SocketAddr, req: Request<Incoming>)
             };
         }
         (&Method::GET, "/metrics") => {
-            return text(StatusCode::OK, state.metrics.render().trim_end());
+            let mut s = state.metrics.render();
+            s += &format!(
+                "# TYPE gitgate_audit_dropped_total counter\ngitgate_audit_dropped_total {}",
+                state.audit.dropped.load(Relaxed)
+            );
+            return text(StatusCode::OK, s);
         }
         _ => {}
     }
@@ -313,163 +558,244 @@ pub async fn handle(state: Arc<State>, peer: SocketAddr, req: Request<Incoming>)
         );
     };
     let ip = client_ip(peer.ip(), req.headers(), &state.cfg.trusted_proxies);
-    let mode_i = (r.mode == Mode::Unmanaged) as usize;
-    if !admitted(&state.cfg, r.mode, ip, presented(req.headers()).as_deref()) {
-        state.metrics.refused_callers.fetch_add(1, Relaxed);
-        tracing::info!(%ip, mode = r.mode.as_str(), owner = %r.owner, repo = %r.repo, "caller refused");
-        let mut res = text(
-            StatusCode::UNAUTHORIZED,
-            format!(
-                "gitgate: {} mode is not open to this caller",
-                r.mode.as_str()
-            ),
-        );
-        res.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            "Basic realm=\"gitgate\"".parse().unwrap(),
-        );
-        return res;
-    }
-    state.metrics.requests[mode_i].fetch_add(1, Relaxed);
-    if r.push {
-        state.metrics.pushes[mode_i].fetch_add(1, Relaxed);
-    }
-    let token = match state.tokens.get(&state.api, &r.owner).await {
+    let m = r.mode.as_str();
+    let caller = match identify(&state.cfg, r.mode, ip, presented(req.headers()).as_deref()) {
+        Ok(c) => c,
+        Err(known) => {
+            state
+                .metrics
+                .inc("gitgate_refused_callers_total", &[("mode", m)]);
+            tracing::info!(request_id = rid, %ip, mode = m, caller = known.map(|c| c.name.as_str()), owner = %r.owner, repo = %r.repo, "caller refused");
+            if let Some(c) = known {
+                return text(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "gitgate: caller {} may not use {m} mode; use the /unmanaged/ URL, or ask the operator for managed access",
+                        c.name
+                    ),
+                );
+            }
+            let mut res = text(
+                StatusCode::UNAUTHORIZED,
+                format!(
+                    "gitgate: {m} mode is not open to this caller (seen as {ip}). Send your gitgate secret as the password \
+                     (for example with a git credential helper), or ask the operator to admit this address."
+                ),
+            );
+            res.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                "Basic realm=\"gitgate\"".parse().unwrap(),
+            );
+            return res;
+        }
+    };
+    let who = caller.name.as_str();
+    state
+        .metrics
+        .inc("gitgate_requests_total", &[("mode", m), ("caller", who)]);
+    let mut token: Minted = match state.tokens.token(&state.api, &r.owner, false).await {
         Ok(t) => t,
         Err(e) => {
-            tracing::error!(owner = %r.owner, "no token: {e:#}");
+            tracing::error!(request_id = rid, owner = %r.owner, "no token: {e:#}");
             return text(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "gitgate has no upstream credential right now",
+                "gitgate has no upstream credential right now; try again in a minute",
             );
         }
     };
     let (parts, mut body) = req.into_parts();
 
-    // An unmanaged push: its commands are read and checked before a byte goes upstream.
+    // A push: its commands are read before a byte goes upstream (unmanaged: and checked).
     let mut head: Option<Bytes> = None;
-    if r.mode == Mode::Unmanaged && r.push {
-        if parts.headers.contains_key(header::CONTENT_ENCODING) {
+    let mut push: Option<Push> = None;
+    if r.push {
+        if r.mode == Mode::Unmanaged && parts.headers.contains_key(header::CONTENT_ENCODING) {
+            state.metrics.inc("gitgate_refused_pushes_total", &[]);
             return text(
                 StatusCode::FORBIDDEN,
-                "unmanaged: a compressed push is not read, so it is refused",
+                "unmanaged: a compressed push is not read, so it is refused; push without http.postBuffer tricks or gzip",
             );
         }
-        let mut buf = BytesMut::new();
-        let parsed = loop {
-            match pkt::read_commands(&buf) {
-                Commands::Incomplete if buf.len() > state.cfg.max_command_bytes => {
-                    break Commands::Invalid("push commands too large".into());
-                }
-                Commands::Incomplete => match body.frame().await {
-                    Some(Ok(f)) => {
-                        if let Ok(d) = f.into_data() {
-                            buf.extend_from_slice(&d);
-                        }
-                    }
-                    Some(Err(e)) => {
-                        return text(StatusCode::BAD_REQUEST, format!("reading the push: {e}"));
-                    }
-                    None => break Commands::Invalid("the push ended inside its commands".into()),
-                },
-                done => break done,
+        let (buf, parsed) = if parts.headers.contains_key(header::CONTENT_ENCODING) {
+            (BytesMut::new(), Commands::Invalid("compressed".into()))
+        } else {
+            match read_head(&mut body, state.cfg.max_command_bytes).await {
+                Ok(x) => x,
+                Err(e) => return text(StatusCode::BAD_REQUEST, format!("reading the push: {e}")),
             }
         };
-        let (commands, capabilities) = match parsed {
+        let mut p = Push {
+            request_id: rid.to_string(),
+            caller: who.to_string(),
+            ip,
+            mode: r.mode,
+            repo: format!("{}/{}", r.owner, r.repo),
+            started: Instant::now(),
+            commands: vec![],
+        };
+        let capabilities = match parsed {
             Commands::Complete {
                 commands,
                 capabilities,
                 ..
-            } => (commands, capabilities),
-            Commands::Invalid(why) => {
-                state.metrics.refused_pushes.fetch_add(1, Relaxed);
+            } => {
+                p.commands = commands;
+                capabilities
+            }
+            Commands::Invalid(why) if r.mode == Mode::Unmanaged => {
+                p.refused(&state, &why, &[]);
+                tracing::info!(request_id = rid, %ip, caller = who, owner = %r.owner, repo = %r.repo, "push refused: {why}");
                 return text(StatusCode::FORBIDDEN, format!("unmanaged: {why}"));
             }
-            Commands::Incomplete => unreachable!(),
+            // Managed pushes are not policed: one gitgate cannot read still goes up, unattributed per ref.
+            _ => vec![],
         };
-        let default = if state.cfg.policy.protect_default_branch {
-            match state.default_branch(&r.owner, &r.repo, &token).await {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(owner = %r.owner, repo = %r.repo, "default branch: {e:#}");
-                    return text(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "unmanaged: could not learn the default branch, so the push is refused",
-                    );
+        if r.mode == Mode::Unmanaged && !p.commands.is_empty() {
+            let default = if state.cfg.policy.protect_default_branch {
+                match state.default_branch(&r.owner, &r.repo, &token.value).await {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        tracing::warn!(request_id = rid, owner = %r.owner, repo = %r.repo, "default branch: {e:#}");
+                        None
+                    }
                 }
+            } else {
+                Some(None)
+            };
+            let refused = match &default {
+                Some(d) => pkt::refusals(&p.commands, d.as_deref(), &state.cfg.policy),
+                None => p
+                    .commands
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.reference.clone(),
+                            "unmanaged: could not learn the default branch, so the push is refused; try again shortly"
+                                .to_string(),
+                        )
+                    })
+                    .collect(),
+            };
+            if !refused.is_empty() {
+                p.refused(&state, "policy", &refused);
+                tracing::info!(request_id = rid, %ip, caller = who, owner = %r.owner, repo = %r.repo, refs = ?refused.iter().map(|(r, _)| r).collect::<Vec<_>>(), "push refused");
+                return in_band(
+                    &p.commands,
+                    &capabilities,
+                    &refused,
+                    "gitgate: push refused (unmanaged mode; push a branch of your own)",
+                );
             }
-        } else {
-            None
-        };
-        let refused = pkt::refusals(&commands, default.as_deref(), &state.cfg.policy);
-        if !refused.is_empty() {
-            state.metrics.refused_pushes.fetch_add(1, Relaxed);
-            tracing::info!(%ip, owner = %r.owner, repo = %r.repo, refs = ?refused.iter().map(|(r, _)| r).collect::<Vec<_>>(), "push refused");
-            let report = pkt::refusal_report(
-                &commands,
-                &capabilities,
-                &refused,
-                "gitgate: push refused (unmanaged mode; push a branch of your own)",
-            );
-            let mut res = Response::new(full(report));
-            res.headers_mut().insert(
-                header::CONTENT_TYPE,
-                "application/x-git-receive-pack-result".parse().unwrap(),
-            );
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
-            return res;
         }
         head = Some(buf.freeze());
-    }
-
-    let mut up = Request::builder().method(parts.method.clone()).uri(format!(
-        "{}/{}/{}.git/{}",
-        state.cfg.upstream, r.owner, r.repo, r.path
-    ));
-    for h in PASS_UP {
-        for v in parts.headers.get_all(h) {
-            up = up.header(h, v);
+        // A flush-only probe (git checks the endpoint before a large push) carries no commands: not a push to record.
+        if !p.commands.is_empty() {
+            push = Some(p);
         }
     }
+
     let ua = parts
         .headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .filter(|u| is_git_ua(u))
-        .unwrap_or(&state.cfg.user_agent);
-    up = up.header(header::USER_AGENT, ua);
-    let basic = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
-    up = up.header(header::AUTHORIZATION, format!("Basic {basic}"));
-    let up_body: Body = match head {
+        .unwrap_or(&state.cfg.user_agent)
+        .to_string();
+    let bytes_up = Arc::new(AtomicU64::new(0));
+    let mut body = Some(match head {
         Some(h) => {
-            let rest = body.into_data_stream().map(|r| r.map(Frame::data));
+            let counter = bytes_up.clone();
+            counter.fetch_add(h.len() as u64, Relaxed);
+            let rest = body.into_data_stream().map(move |r| {
+                if let Ok(d) = &r {
+                    counter.fetch_add(d.len() as u64, Relaxed);
+                }
+                r.map(Frame::data)
+            });
             StreamBody::new(stream::once(async move { Ok(Frame::data(h)) }).chain(rest))
                 .boxed_unsync()
         }
         None => body.boxed_unsync(),
-    };
-    let up = match up.body(up_body) {
-        Ok(u) => u,
-        Err(e) => return text(StatusCode::BAD_REQUEST, format!("{e}")),
-    };
+    });
+    let advertisement = r.path.starts_with("info/refs");
     let started = Instant::now();
-    let res = match tokio::time::timeout(state.cfg.upstream_timeout, state.client.request(up)).await
-    {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => {
-            state.metrics.upstream_errors.fetch_add(1, Relaxed);
-            tracing::warn!(owner = %r.owner, repo = %r.repo, "upstream: {e:#}");
-            return text(StatusCode::BAD_GATEWAY, "the upstream did not answer");
+    let mut retries = 0;
+    let res = loop {
+        let mut up = Request::builder().method(parts.method.clone()).uri(format!(
+            "{}/{}/{}.git/{}",
+            state.cfg.upstream, r.owner, r.repo, r.path
+        ));
+        for h in PASS_UP {
+            for v in parts.headers.get_all(h) {
+                up = up.header(h, v);
+            }
         }
-        Err(_) => {
-            state.metrics.upstream_errors.fetch_add(1, Relaxed);
-            return text(StatusCode::GATEWAY_TIMEOUT, "the upstream timed out");
+        up = up.header(header::USER_AGENT, &ua);
+        let basic = base64::engine::general_purpose::STANDARD
+            .encode(format!("x-access-token:{}", token.value));
+        up = up.header(header::AUTHORIZATION, format!("Basic {basic}"));
+        let up = match up.body(body.take().unwrap_or_else(|| full(Bytes::new()))) {
+            Ok(u) => u,
+            Err(e) => return text(StatusCode::BAD_REQUEST, format!("{e}")),
+        };
+        let res = match tokio::time::timeout(state.cfg.upstream_timeout, state.client.request(up))
+            .await
+        {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                state.metrics.inc("gitgate_upstream_errors_total", &[]);
+                tracing::warn!(request_id = rid, owner = %r.owner, repo = %r.repo, "upstream: {e:#}");
+                if let Some(p) = &push {
+                    p.forwarded(&state, 502, None, bytes_up.load(Relaxed), 0, false);
+                }
+                return text(
+                    StatusCode::BAD_GATEWAY,
+                    "the upstream did not answer; try again",
+                );
+            }
+            Err(_) => {
+                state.metrics.inc("gitgate_upstream_errors_total", &[]);
+                if let Some(p) = &push {
+                    p.forwarded(&state, 504, None, bytes_up.load(Relaxed), 0, false);
+                }
+                return text(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "the upstream timed out; try again",
+                );
+            }
+        };
+        let st = res.status();
+        // A token GitHub has only just issued can be refused for a few seconds: ask again, minting anew once.
+        if advertisement
+            && (st == StatusCode::UNAUTHORIZED || st == StatusCode::NOT_FOUND)
+            && token.fresh()
+            && retries < FRESH_RETRIES_MS.len()
+        {
+            state.metrics.inc("gitgate_token_retries_total", &[]);
+            tokio::time::sleep(Duration::from_millis(FRESH_RETRIES_MS[retries])).await;
+            retries += 1;
+            if retries == 2
+                && let Ok(t) = state.tokens.token(&state.api, &r.owner, true).await
+            {
+                token = t;
+            }
+            continue;
         }
+        break res;
     };
     let status = res.status();
-    tracing::info!(%ip, mode = r.mode.as_str(), owner = %r.owner, repo = %r.repo, path = %r.path, status = status.as_u16(), ms = started.elapsed().as_millis() as u64, "git");
+    tracing::info!(request_id = rid, %ip, mode = m, caller = who, owner = %r.owner, repo = %r.repo, path = %r.path, status = status.as_u16(), ms = started.elapsed().as_millis() as u64, "git");
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::NOT_FOUND {
+        if let Some(p) = &push {
+            p.forwarded(
+                &state,
+                status.as_u16(),
+                None,
+                bytes_up.load(Relaxed),
+                0,
+                true,
+            );
+        }
         let code = if status == StatusCode::UNAUTHORIZED {
             StatusCode::FORBIDDEN
         } else {
@@ -478,13 +804,24 @@ pub async fn handle(state: Arc<State>, peer: SocketAddr, req: Request<Incoming>)
         return text(
             code,
             format!(
-                "{}/{}: not found, or gitgate's credential cannot reach it",
+                "{}/{}: not found, or gitgate's credential cannot reach it; check the owner and repository name",
                 r.owner, r.repo
             ),
         );
     }
     let (rp, rb) = res.into_parts();
-    let mut out = Response::new(rb.boxed_unsync());
+    let rb: Body = match push {
+        Some(p) => {
+            let st = rp.status.as_u16();
+            let state = state.clone();
+            Watch::new(rb.boxed_unsync(), true, move |report, down, completed| {
+                p.forwarded(&state, st, report, bytes_up.load(Relaxed), down, completed);
+            })
+            .boxed_unsync()
+        }
+        None => rb.boxed_unsync(),
+    };
+    let mut out = Response::new(rb);
     *out.status_mut() = rp.status;
     for h in PASS_DOWN {
         for v in rp.headers.get_all(h) {

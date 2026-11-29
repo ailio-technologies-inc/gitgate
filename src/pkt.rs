@@ -167,19 +167,27 @@ pub fn refusals(
     for c in commands {
         let r = &c.reference;
         let why = if let Some(_tag) = r.strip_prefix("refs/tags/") {
-            (!policy.allow_tags).then(|| "unmanaged: no tags (a tag cuts a release)".to_string())
+            (!policy.allow_tags).then(|| {
+                "unmanaged: no tags (a tag cuts a release; ask an operator to tag, or use managed mode)"
+                    .to_string()
+            })
         } else if let Some(branch) = r.strip_prefix("refs/heads/") {
             if (policy.protect_default_branch && Some(branch) == default_branch)
                 || policy.protected.iter().any(|p| glob(p, branch))
             {
-                Some(format!("unmanaged: {branch} is protected"))
+                Some(format!(
+                    "unmanaged: {branch} is protected; push a branch of your own and open a pull request"
+                ))
             } else if c.is_delete() && !policy.allow_deletes {
-                Some("unmanaged: no deletes".to_string())
+                Some("unmanaged: no deletes; ask an operator to delete the branch".to_string())
             } else {
                 None
             }
         } else {
-            Some("unmanaged: branches under refs/heads/ only".to_string())
+            Some(
+                "unmanaged: branches under refs/heads/ only; push to refs/heads/<branch>"
+                    .to_string(),
+            )
         };
         if let Some(w) = why {
             out.push((r.clone(), w));
@@ -208,7 +216,7 @@ pub fn refusal_report(
             .iter()
             .find(|(r, _)| r == &c.reference)
             .map(|(_, w)| w.as_str())
-            .unwrap_or("unmanaged: another ref in this push is refused");
+            .unwrap_or("another ref in this push is refused; push the allowed refs on their own");
         report.extend(pkt(format!("ng {} {}\n", c.reference, why).as_bytes()));
     }
     report.extend_from_slice(b"0000");

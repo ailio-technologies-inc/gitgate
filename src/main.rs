@@ -34,13 +34,9 @@ async fn main() -> Result<()> {
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
-    if cfg.managed.from.is_empty()
-        && cfg.managed.secret.is_none()
-        && cfg.unmanaged.from.is_empty()
-        && cfg.unmanaged.secret.is_none()
-    {
+    if cfg.callers.is_empty() {
         tracing::warn!(
-            "no caller is admitted: set GITGATE_MANAGED_FROM/_SECRET or GITGATE_UNMANAGED_FROM/_SECRET"
+            "no caller is admitted: set GITGATE_CALLERS_FILE, GITGATE_MANAGED_FROM/_SECRET or GITGATE_UNMANAGED_FROM/_SECRET"
         );
     }
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
