@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod callers;
 pub mod config;
+pub mod content;
 pub mod ghapi;
 pub mod lfs;
 pub mod limit;

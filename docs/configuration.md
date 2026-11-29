@@ -216,12 +216,114 @@ that share branch names.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GITGATE_POLICY_EVALUATE` | (none) | Rules that log and count what they would refuse, without refusing: any of `branches`, `deletes`, `ownership`, `repos`, `read_only`, `rate`. |
+| `GITGATE_POLICY_EVALUATE` | (none) | Rules that log and count what they would refuse, without refusing: any of `branches`, `deletes`, `ownership`, `repos`, `read_only`, `rate`, `content`. |
 
 Use it to roll out a rule without breaking running agents: each would-be refusal is a log line (`report-only: ...`), a count
 in `gitgate_policy_evaluated_total{rule}`, and, for a push, the ref's `decision: "evaluated"` and `reason` in the audit
 record. With ownership in report-only mode, claims are still recorded, so the ledger is ready when the rule is enforced. The
 rules of the first release (protected branches, tags, refs outside `refs/heads/`) always enforce.
+
+## Pack content policy
+
+Off by default. The rules above read only a push's commands; this one reads its **pack**, to refuse what the new commits
+change: workflows, files outside an agent's scope, commits without a trailer, large files.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_CONTENT_POLICY` | `false` | Check the content of every unmanaged push (managed pushes are never read). |
+| `GITGATE_CONTENT_DENY_PATHS` | `.github/workflows/*,.github/actions/*` | Path globs no new commit may add, change or delete. Set it empty for none. |
+| `GITGATE_CONTENT_ALLOW_PATHS` | (any) | If set, the only path globs new commits may add, change or delete, e.g. `src/*,tests/*`. |
+| `GITGATE_CONTENT_REQUIRE_TRAILER` | (none) | A trailer every new commit must carry: a key (`Signed-off-by`, `Co-authored-by`), or `Key: value-glob` (`Co-authored-by: Claude*`). Keys match without regard to case, as in git. |
+| `GITGATE_CONTENT_MAX_BLOB_BYTES` | (none) | The largest file (blob) a push may add. |
+| `GITGATE_SPOOL_DIR` | the system temp dir | Where packs are spooled and checked. |
+| `GITGATE_SPOOL_MAX_BYTES` | `1073741824` (1 GiB) | The largest pack that is checked; a larger push is refused. |
+| `GITGATE_CONTENT_MIRROR_DIR` | `GITGATE_CACHE_DIR`, else `GITGATE_STATE_DIR/mirrors` | Where the bare mirrors live, as `<owner>/<repo>.git` (lower case), the fetch cache's layout. One of the three must be set. |
+| `GITGATE_CONTENT_CHECK_TIMEOUT_SECS` | `120` | How long the mirror fetch may take, and then the checks. |
+| `GITGATE_CONTENT_MAX_COMMITS` | `10000` | The most new commits one ref may bring. |
+
+Globs are those of the rest of gitgate: `*` matches any run of characters, `/` included, so `.github/workflows/*` is
+everything under that directory. Paths are matched as git prints them, from the repository root.
+
+**The trade-off.** Everything else in gitgate streams; with this on, an unmanaged push is held until it is checked. The pack
+is written to a file in `GITGATE_SPOOL_DIR` (never to memory: memory stays bounded whatever the push's size), the checks run,
+and only then is it sent upstream, from the file, so the upstream sees the push begin only after the whole pack has arrived
+and been read. That costs a disk write and a read of each pack, an incremental `git fetch` of the repository per push (run
+while the pack arrives), and the checks themselves; the first push to a repository fetches all of it. Managed pushes and
+every fetch are unaffected. The spool file and the quarantine are removed when the request is done (after a crash, files
+named `gitgate-spool-*` and `gitgate-quarantine-*` may be left in `GITGATE_SPOOL_DIR`).
+
+**Before turning it on**, note what GitHub already does. An unmanaged push's App token never has `workflows` (and a
+fine-grained token without the Workflows permission behaves the same), so GitHub itself refuses an unmanaged push that
+touches `.github/workflows/`. GitHub push rulesets can restrict file paths, file sizes and extensions per repository or
+organization. This policy is for what those do not cover, or for a gitgate in front of several organizations that should
+share one rule: `.github/actions/`, a path scope per gitgate, required trailers, and a refusal that says what to do, before
+anything reaches GitHub.
+
+### The rules exactly
+
+For each ref an unmanaged push updates (deletes need no check), the **new commits** are those reachable from the ref's new
+value and not from any ref the upstream has (heads and tags, as gitgate's mirror fetched them a moment before) nor from any
+old value in the push: `git rev-list <new> --not --all <old>...`. What is already upstream, on any branch, is not the push's.
+Each new commit is then checked:
+
+- **Changed paths.** A commit with one parent is compared with that parent, a root commit with the empty tree. A **merge**
+  counts only the paths whose merged version differs from **every** parent (git's combined diff, `git diff-tree -c`). So
+  merging a branch that already changed a workflow passes (the merge takes a version a parent has; that parent's commits
+  are either upstream already or new and checked themselves), while a merge resolution that writes a workflow of its own is
+  refused. Comparing a merge with its first parent alone would refuse every merge of a base that touched a denied path into
+  an agent's branch. Additions, changes and deletes all count; a rename counts as both of its paths.
+- A changed path matching `GITGATE_CONTENT_DENY_PATHS` is refused:
+  `unmanaged: commit 1a2b3c4 changes .github/workflows/ci.yml; agents may not change .github/workflows/*: drop that change and push again`.
+- With `GITGATE_CONTENT_ALLOW_PATHS`, a changed path matching none of it is refused:
+  `unmanaged: commit 1a2b3c4 changes docs/x.md, outside the paths agents may change (src/*, tests/*): drop that change and push again`.
+- With `GITGATE_CONTENT_REQUIRE_TRAILER`, a commit without a matching trailer (trailers as `git interpret-trailers` reads
+  them) is refused:
+  ``unmanaged: commit 1a2b3c4 has no Co-authored-by trailer; amend it with `git commit --amend --trailer 'Co-authored-by: ...'` and push again``
+  (for a commit below the tip, the message suggests `git rebase --exec` instead).
+- With `GITGATE_CONTENT_MAX_BLOB_BYTES`, a blob new to the upstream on that ref that is over the limit is refused:
+  `unmanaged: assets/model.bin is 52428800 bytes, over the 10485760-byte limit for one file; drop it from the commits and push again`.
+  A large file already upstream is not the push's.
+
+A ref with several problems shows the first and how many more. One refused ref refuses the whole push, as with the other
+rules, and the audit record carries each ref's reason.
+
+### How it is checked
+
+gitgate runs the `git` binary, which must be on `PATH` (2.32 or later; gitgate checks at start that it runs). Every git it
+runs sees no system or global configuration (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`), never prompts, and is
+killed at the time limit.
+
+1. **Spool and fetch, together.** The pack is written to a temporary file while the repository's bare mirror is created if
+   need be and fetched (`git fetch --prune +refs/heads/*:refs/heads/* +refs/tags/*:refs/tags/*`) with gitgate's fetch token.
+   The token is passed in git's environment (`GIT_CONFIG_COUNT`, `http.extraHeader`): never in a URL, on a command line or
+   in the mirror's configuration. Fetches of one mirror are serialised.
+2. **Quarantine.** A push's pack is usually *thin* (deltas against objects the client knows the upstream has), and its
+   commits' parents are upstream objects it does not carry. So it is indexed with `git index-pack --stdin --fix-thin
+   --max-input-size=<GITGATE_SPOOL_MAX_BYTES>` into a temporary object directory that borrows the mirror's objects
+   (`GIT_OBJECT_DIRECTORY` plus `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which is how `git receive-pack` quarantines a push
+   itself). The mirror never receives the push's objects, so a refused push leaves nothing behind, and the mirror stays a
+   plain copy of the upstream that another reader (the fetch cache) can share.
+3. **Checks.** `git rev-list` for the new commits, `git diff-tree --stdin -r -c --root` for their paths,
+   `git log --format=%(trailers)` for trailers, `git rev-list --objects` and `git cat-file --batch-check` for blob sizes (read
+   from object headers).
+
+**Caps.** Disk use per push is at most the pack (`GITGATE_SPOOL_MAX_BYTES`, plus one network read), its index, and the bases
+`--fix-thin` copies in from the mirror. index-pack keeps objects compressed, so a pack that inflates to far more than its
+size (a decompression bomb) costs no more disk than its own bytes, and `--max-input-size` bounds what index-pack accepts. A
+push over the spool cap is read to its end without being kept, then refused:
+`unmanaged: the push is over the 1073741824 bytes the content check reads; push fewer or smaller commits at a time, or ask an operator`.
+The mirror fetch and the checks each have `GITGATE_CONTENT_CHECK_TIMEOUT_SECS`.
+
+**Fails closed.** With the policy on, a push it could not check is refused, saying why:
+`unmanaged: the content check could not run (gitgate could not update its copy of the repository); try again shortly, or ask an operator`
+(or: it took too long, git could not read the pack, the push could not be read whole); the details are in gitgate's log.
+SHA-256 repositories are not supported yet: their pushes are refused (`the content check does not support SHA-256
+repositories yet`).
+
+**Report-only.** With `GITGATE_POLICY_EVALUATE=content` every push is still spooled and checked, and nothing is refused: a
+would-be refusal (including a push that could not be checked, or one over the spool cap, whose rest is then streamed on
+unread) is logged, counted in `gitgate_policy_evaluated_total{rule="content"}`, and the ref's audit `decision` is
+`evaluated` with the reason. Use it to see what the rules would do to running agents first.
 
 ## The audit log
 
@@ -348,7 +450,7 @@ rate-limit buckets, the ownership ledger and the audit queues carry over.
 
 These take a restart (a reload keeps the old value and logs a warning): `GITGATE_LISTEN`, the upstream credential settings
 (`GITGATE_TOKEN`, `GITGATE_APP_*`), `GITGATE_UPSTREAM`, `GITGATE_API`,
-`GITGATE_STATE_DIR`, `GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, the TLS file paths (their contents do reload) and the audit sinks.
+`GITGATE_STATE_DIR`, `GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, the pack content policy settings, the TLS file paths (their contents do reload) and the audit sinks.
 A token file (`GITGATE_TOKEN_FILE`) is re-read every minute regardless.
 
 The environment wins over `.env`, as at start: a variable set in gitgate's environment is not changed by editing `.env`.
@@ -470,9 +572,10 @@ Counters, histograms (buckets from 5 ms to 300 s) and one gauge (label values co
 | `gitgate_token_mints_total` | `result` | installation tokens minted (`ok`) and mints that failed |
 | `gitgate_default_branch_lookups_total` | `cache` | unmanaged pushes' default-branch lookups, `hit` or `miss` |
 | `gitgate_github_rate_limit_remaining` (gauge) | `resource` | GitHub's `X-RateLimit-Remaining` in its latest answer to gitgate (`core`, `graphql`, ...) |
-
 | `gitgate_lfs_batches_total` | `mode`, `operation`, `decision` | Git LFS batch requests: `download` or `upload`; `forwarded`, `partial`, `refused` (by gitgate), `failed` |
 | `gitgate_lfs_transfers_total` | `action` | LFS transfers streamed through gitgate (`download`, `upload`, `verify`) |
+| `gitgate_content_checks_total` | `result` | pack content checks: `passed`, `refused`, `evaluated` (report-only), `too_large`, `unsupported`, `failed` (could not check) |
+| `gitgate_content_check_milliseconds_total` | | time spent in content checks (spooling, mirror fetch, checks); divided by the checks, the mean |
 | `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
 
 ## Pointing git at it

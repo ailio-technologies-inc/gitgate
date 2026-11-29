@@ -54,7 +54,8 @@ with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unm
   `GH_ENTERPRISE_TOKEN`): unmanaged callers may open **draft** pull requests from branches they may push, comment, and read
   checks, with a token pinned to the repository that cannot write code. See [the API leg](docs/configuration.md#the-github-api-leg).
 - **Fast.** Async Rust (tokio, hyper). Bodies stream in both directions with no buffering, except an unmanaged push's command
-  section (a few hundred bytes). Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
+  section (a few hundred bytes), and the opt-in [pack content policy](docs/configuration.md#pack-content-policy), which
+  spools an unmanaged push to disk to check it. Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
   In the repository's own clone benchmark (see [Benchmark](#benchmark)) cloning through gitgate took the same time as
   cloning straight from the upstream.
 - **Operable.** `SIGHUP` reloads callers and policy (a kill switch for agent pushes: `GITGATE_UNMANAGED_READ_ONLY=true`),
@@ -129,6 +130,7 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_UNMANAGED_REPOS`, `GITGATE_MANAGED_REPOS` | `owner/repo` globs each mode may reach |
 | `GITGATE_RATE_LIMIT` | requests a minute per caller |
 | `GITGATE_API_LEG` | serve a policy-checked GitHub API (`/api/v3`, `/api/graphql`) for `gh` |
+| `GITGATE_CONTENT_POLICY` | opt-in: read an unmanaged push's pack and refuse workflow changes, files outside a path scope, missing trailers, large files |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
 | `GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE` | serve HTTPS itself (PEM; reloaded when the files change) |
 | `GITGATE_UNMANAGED_LFS_UPLOAD`, `GITGATE_LFS_MAX_OBJECT_BYTES` | whether unmanaged callers may upload Git LFS objects, and how large |
