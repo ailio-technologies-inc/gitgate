@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="651" height="351" viewBox="0 0 651 351" role="img" aria-label="the gate: a caller it does not admit, and its counters">
+<rect width="651" height="351" rx="12" fill="#0b141b"/><rect x="0.5" y="0.5" width="650" height="350" rx="11.5" fill="none" stroke="#22343f"/>
+<path d="M0 36.5H651" stroke="#1b2b35"/><g fill="#2b4150"><circle cx="18" cy="18" r="5"/><circle cx="34" cy="18" r="5"/><circle cx="50" cy="18" r="5"/></g>
+<text x="70" y="22.5" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e3edf1">the gate: a caller it does not admit, and its counters</text>
+<text x="16" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#2fd39a">$ </tspan><tspan fill="#f2f8fa" font-weight="600">curl -si 127.0.0.1:8080/managed/acme/infra.git/info/refs?service=git-upload-pack</tspan></text>
+<text x="16" y="83" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#ff9a9a">HTTP/1.1 401 Unauthorized</tspan></text>
+<text x="16" y="102" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7f95a1">content-type: text/plain; charset=utf-8</tspan></text>
+<text x="16" y="121" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7f95a1">www-authenticate: Basic realm="gitgate"</tspan></text>
+<text x="16" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc"></tspan></text>
+<text x="16" y="159" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate: managed mode is not open to this caller</tspan></text>
+<text x="16" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc"></tspan></text>
+<text x="16" y="197" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#2fd39a">$ </tspan><tspan fill="#f2f8fa" font-weight="600">curl -s 127.0.0.1:8080/metrics</tspan></text>
+<text x="16" y="216" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate_requests_total{mode="managed"} 2</tspan></text>
+<text x="16" y="235" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate_pushes_total{mode="managed"} 1</tspan></text>
+<text x="16" y="254" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate_requests_total{mode="unmanaged"} 9</tspan></text>
+<text x="16" y="273" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate_pushes_total{mode="unmanaged"} 3</tspan></text>
+<text x="16" y="292" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7fe8c1">gitgate_refused_pushes_total 2</tspan></text>
+<text x="16" y="311" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7fe8c1">gitgate_refused_callers_total 2</tspan></text>
+<text x="16" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">gitgate_upstream_errors_total 0</tspan></text>
+</svg>
