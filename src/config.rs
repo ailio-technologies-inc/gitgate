@@ -184,6 +184,33 @@ pub struct Config {
     pub log_json: bool,
     /// Where push audit records go besides the log.
     pub audit: Sinks,
+    /// The Git LFS batch API proxy.
+    pub lfs: Lfs,
+}
+
+/// Git LFS: what an unmanaged caller may upload, and whether object transfers go through gitgate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lfs {
+    /// Unmanaged callers may upload LFS objects (`GITGATE_UNMANAGED_LFS_UPLOAD`).
+    pub unmanaged_upload: bool,
+    /// The largest object an unmanaged caller may upload (`GITGATE_LFS_MAX_OBJECT_BYTES`); None is no limit.
+    pub max_object_bytes: Option<u64>,
+    /// Rewrite the batch response's transfer URLs to gitgate and stream the transfers through it
+    /// (`GITGATE_LFS_PROXY_TRANSFERS`).
+    pub proxy_transfers: bool,
+    /// Where clients reach gitgate, for those URLs (`GITGATE_LFS_TRANSFER_BASE_URL`); None derives it from the request.
+    pub transfer_base_url: Option<String>,
+}
+
+impl Default for Lfs {
+    fn default() -> Lfs {
+        Lfs {
+            unmanaged_upload: true,
+            max_object_bytes: None,
+            proxy_transfers: false,
+            transfer_base_url: None,
+        }
+    }
 }
 
 impl Default for Config {
@@ -214,6 +241,7 @@ impl Default for Config {
             upstream_timeout: Duration::from_secs(600),
             log_json: false,
             audit: Sinks::default(),
+            lfs: Lfs::default(),
         }
     }
 }
@@ -439,6 +467,23 @@ impl Config {
                 file: var("GITGATE_AUDIT_FILE").map(PathBuf::from),
                 webhook: var("GITGATE_AUDIT_WEBHOOK"),
                 webhook_secret: secret("GITGATE_AUDIT_WEBHOOK_SECRET")?,
+            },
+            lfs: Lfs {
+                unmanaged_upload: flag("GITGATE_UNMANAGED_LFS_UPLOAD", true)?,
+                max_object_bytes: match num("GITGATE_LFS_MAX_OBJECT_BYTES", 0u64)? {
+                    0 => None,
+                    n => Some(n),
+                },
+                proxy_transfers: flag("GITGATE_LFS_PROXY_TRANSFERS", false)?,
+                transfer_base_url: match var("GITGATE_LFS_TRANSFER_BASE_URL") {
+                    Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                        Some(u.trim_end_matches('/').to_string())
+                    }
+                    Some(u) => {
+                        bail!("GITGATE_LFS_TRANSFER_BASE_URL={u}: an http:// or https:// URL")
+                    }
+                    None => None,
+                },
             },
         })
     }

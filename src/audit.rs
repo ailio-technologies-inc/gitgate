@@ -57,6 +57,34 @@ pub struct Record {
     pub ms: u64,
 }
 
+/// One Git LFS upload batch: the objects a caller asked to upload, and what gitgate did with the request. Its `kind`
+/// (`lfs_batch`) tells it apart from a push record, which has none.
+#[derive(Debug, Clone, Serialize)]
+pub struct LfsBatch {
+    pub kind: &'static str,
+    pub time: String,
+    pub request_id: String,
+    pub caller: String,
+    pub ip: String,
+    pub mode: &'static str,
+    pub repo: String,
+    pub operation: &'static str,
+    /// How many objects the batch named, and their total declared size in bytes.
+    pub objects: usize,
+    pub bytes: u64,
+    /// How many of them gitgate refused.
+    pub refused: usize,
+    /// `forwarded`, `partial` (some objects refused, the rest forwarded), `refused` (nothing went upstream) or `failed`
+    /// (the upstream did not answer, or refused gitgate's credential).
+    pub decision: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The upstream's status, when the batch went upstream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub ms: u64,
+}
+
 /// A push's outcome from its refs: all `ok` is accepted, none is rejected, some is partial; no report at all is failed.
 pub fn outcome(refs: &[Ref], unpack_ok: bool) -> &'static str {
     let ok = refs.iter().filter(|r| r.upstream == Some("ok")).count();
@@ -134,6 +162,15 @@ impl Audit {
     }
 
     pub fn record(&self, rec: &Record) {
+        self.emit(rec);
+    }
+
+    /// Records a Git LFS upload batch, through the same sinks as pushes.
+    pub fn record_lfs(&self, rec: &LfsBatch) {
+        self.emit(rec);
+    }
+
+    fn emit(&self, rec: &impl Serialize) {
         let line = serde_json::to_string(rec).unwrap_or_default();
         tracing::info!(target: "gitgate::audit", "{line}");
         for tx in [&self.file, &self.hook].into_iter().flatten() {
