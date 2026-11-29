@@ -49,7 +49,9 @@ Each permission value is a JSON object as GitHub's
 [access token API](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app) takes it; an
 empty object is refused (GitHub would read it as everything).
 
-**One token per repository and purpose.** gitgate mints an installation token for each repository and purpose in use (a fetch,
+#### One token per repository and purpose
+
+gitgate mints an installation token for each repository and purpose in use (a fetch,
 an unmanaged push, a managed push), asking GitHub for that repository alone (`"repositories": ["<repo>"]`) and that purpose's
 permissions. GitHub itself then refuses the token for any other repository or anything more: a fetch's token cannot push, and an
 unmanaged push's token cannot touch `.github/workflows/` (GitHub requires the `workflows` permission for that), whatever gitgate's
@@ -64,8 +66,9 @@ Tokens last an hour; gitgate mints each on first use, renews it with ten minutes
 2,000; the expired go first, then the soonest to expire). Concurrent requests for the same repository and purpose share one
 mint, and a slow mint holds up no other repository. Pushes land as the App.
 
-**Mint rate.** Per-repository tokens mean more mints: up to three per repository per hour in use, where one per installation
-used to do. GitHub rate-limits the access token endpoint per App. If an organization with many active repositories hits that
+#### Mint rate
+
+Per-repository tokens mean more mints: up to three per repository per hour in use, instead of one per installation. GitHub rate-limits the access token endpoint per App. If an organization with many active repositories hits that
 limit, set `GITGATE_APP_TOKEN_SCOPE=installation`: one token per purpose for the whole installation, so a token is good for
 every repository the installation covers (the per-purpose permissions, and the `workflows` guarantee, still hold).
 
@@ -117,7 +120,7 @@ revoked = true                            # refused from now on, without deletin
 
 - A caller presenting a secret is the caller whose `secret_sha256` matches it; if that caller lists `from`, the address must
   match too. Otherwise the first caller without a secret whose `from` holds the address is used. A secret that matches nobody
-  is ignored (as before named callers, an admitted address needs no secret).
+  is ignored (an admitted address needs no secret).
 - The file holds hashes, never secrets, so it is not itself a credential. Make secrets long and random (for example
   `openssl rand -hex 32`); a single SHA-256 is enough for random secrets, not for passwords.
 - The mode-wide settings keep working: they stand for callers named `managed` and `unmanaged`.
@@ -139,7 +142,7 @@ git's own report for each ref (`! [remote rejected] <ref> (<why>)`, each reason 
 - updates a branch another caller owns, or one it did not create, with branch ownership on (below);
 - or the caller, or the whole mode, is read-only: `unmanaged: pushes are switched off for now (read-only); ask an operator`.
 
-If the default branch cannot be learned, the push is refused rather than allowed. The protected list and the allowlist both
+If the default branch cannot be learned, the push is refused. The protected list and the allowlist both
 apply: a protected branch stays refused even if it matches the allowlist.
 
 | Variable | Default | Meaning |
@@ -192,7 +195,7 @@ does not exist (`404`, `not found, or not open to this caller`), for fetches and
 | `GITGATE_RATE_BURST` | the rate | How many requests a caller may make back to back before the rate applies. |
 
 A caller over its limit gets `429 Too Many Requests` with `Retry-After` and a line git prints. Each named caller has its own
-bucket; all callers admitted by the mode-wide settings share the bucket of `managed` or `unmanaged`. The point is to keep one
+bucket; all callers admitted by the mode-wide settings share the bucket of `managed` or `unmanaged`. This keeps one
 runaway agent from spending the shared credential's GitHub rate limit for everyone.
 
 ## Branch ownership
@@ -244,7 +247,9 @@ change: workflows, files outside an agent's scope, commits without a trailer, la
 Globs are those of the rest of gitgate: `*` matches any run of characters, `/` included, so `.github/workflows/*` is
 everything under that directory. Paths are matched as git prints them, from the repository root.
 
-**The trade-off.** Everything else in gitgate streams; with this on, an unmanaged push is held until it is checked. The pack
+### What it costs
+
+Everything else in gitgate streams; with this on, an unmanaged push is held until it is checked. The pack
 is written to a file in `GITGATE_SPOOL_DIR` (never to memory: memory stays bounded whatever the push's size), the checks run,
 and only then is it sent upstream, from the file, so the upstream sees the push begin only after the whole pack has arrived
 and been read. That costs a disk write and a read of each pack, an incremental `git fetch` of the repository per push (run
@@ -252,7 +257,9 @@ while the pack arrives), and the checks themselves; the first push to a reposito
 every fetch are unaffected. The spool file and the quarantine are removed when the request is done (after a crash, files
 named `gitgate-spool-*` and `gitgate-quarantine-*` may be left in `GITGATE_SPOOL_DIR`).
 
-**Before turning it on**, note what GitHub already does. An unmanaged push's App token never has `workflows` (and a
+### What GitHub already covers
+
+An unmanaged push's App token never has `workflows` (and a
 fine-grained token without the Workflows permission behaves the same), so GitHub itself refuses an unmanaged push that
 touches `.github/workflows/`. GitHub push rulesets can restrict file paths, file sizes and extensions per repository or
 organization. This policy is for what those do not cover, or for a gitgate in front of several organizations that should
@@ -307,20 +314,26 @@ killed at the time limit.
    `git log --format=%(trailers)` for trailers, `git rev-list --objects` and `git cat-file --batch-check` for blob sizes (read
    from object headers).
 
-**Caps.** Disk use per push is at most the pack (`GITGATE_SPOOL_MAX_BYTES`, plus one network read), its index, and the bases
+#### Disk and size caps
+
+Disk use per push is at most the pack (`GITGATE_SPOOL_MAX_BYTES`, plus one network read), its index, and the bases
 `--fix-thin` copies in from the mirror. index-pack keeps objects compressed, so a pack that inflates to far more than its
 size (a decompression bomb) costs no more disk than its own bytes, and `--max-input-size` bounds what index-pack accepts. A
 push over the spool cap is read to its end without being kept, then refused:
 `unmanaged: the push is over the 1073741824 bytes the content check reads; push fewer or smaller commits at a time, or ask an operator`.
 The mirror fetch and the checks each have `GITGATE_CONTENT_CHECK_TIMEOUT_SECS`.
 
-**Fails closed.** With the policy on, a push it could not check is refused, saying why:
+#### Failing closed
+
+With the policy on, a push it could not check is refused, saying why:
 `unmanaged: the content check could not run (gitgate could not update its copy of the repository); try again shortly, or ask an operator`
 (or: it took too long, git could not read the pack, the push could not be read whole); the details are in gitgate's log.
 SHA-256 repositories are not supported yet: their pushes are refused (`the content check does not support SHA-256
 repositories yet`).
 
-**Report-only.** With `GITGATE_POLICY_EVALUATE=content` every push is still spooled and checked, and nothing is refused: a
+#### Report-only
+
+With `GITGATE_POLICY_EVALUATE=content` every push is still spooled and checked, and nothing is refused: a
 would-be refusal (including a push that could not be checked, or one over the spool cap, whose rest is then streamed on
 unread) is logged, counted in `gitgate_policy_evaluated_total{rule="content"}`, and the ref's audit `decision` is
 `evaluated` with the reason. Use it to see what the rules would do to running agents first.
@@ -502,7 +515,9 @@ authorization headers of their own), and git-lfs transfers there directly.
 
 Managed uploads are not held to either limit.
 
-**Proxied transfers.** With `GITGATE_LFS_PROXY_TRANSFERS=true`, gitgate rewrites each action's `href` to
+### Proxied transfers
+
+With `GITGATE_LFS_PROXY_TRANSFERS=true`, gitgate rewrites each action's `href` to
 `<base>/lfs-transfer/<id>`, where `<id>` is 128 random bits, and keeps the original URL and headers in memory until the
 action expires (its `expires_in`, at most an hour; 15 minutes when the upstream names none). The rewritten action carries
 none of the upstream's headers: only the caller's own `Authorization`, if it sent one, so the transfer is admitted as the
@@ -512,7 +527,9 @@ size limit holds for the bytes too. Transfers stream in both directions with no 
 gitgate memory. The map lives in one process: behind a load balancer, pin a client to one gitgate (or leave proxying off).
 At most 100 000 transfer URLs are kept at once; past that, a batch is answered `503` until some expire.
 
-**Audit and metrics.** Each upload batch is one audit record next to the push records, told apart by its `kind`:
+### LFS audit and metrics
+
+Each upload batch is one audit record next to the push records, told apart by its `kind`:
 
 ```json
 {"kind":"lfs_batch","time":"2026-11-29T10:04:05.123Z","request_id":"9c2e41f07a1b3d55","caller":"agent-7","ip":"10.0.3.7",
@@ -573,7 +590,7 @@ that is safe because a fetch is the same whatever the mode, and only tips the up
 repository are served. Mirrors are ordinary bare repositories: git's own automatic maintenance packs them, and deleting
 the directory while gitgate is stopped is always safe.
 
-**The cache needs `git` on `PATH`** (2.29 or newer). The default image is distroless and has none, so with the default image
+The cache needs `git` on `PATH` (2.29 or newer). The default image is distroless and has none, so with the default image
 every fetch falls back to the upstream; build the `cache` target instead (`docker build --target cache -t gitgate .`),
 which adds git to a Debian slim image, and mount a volume at the cache directory.
 
@@ -612,7 +629,7 @@ is returned in `X-Request-Id` and appears in the log and the audit record. It ne
 A repository the credential cannot reach is a `404`, or a `403` when GitHub says unauthorized, with a line saying so. GitHub can
 refuse an installation token for a few seconds after it is minted; when a ref advertisement (`info/refs`) is refused with
 `401`/`404` within 30 seconds of a mint, gitgate asks again after 0.5, 1, 2 and 4 seconds, minting a new token once, before
-answering. A genuinely missing repository is therefore reported a few seconds late right after a mint, and never otherwise.
+answering. A missing repository is therefore reported a few seconds late right after a mint, and never otherwise.
 
 ## Metrics
 
@@ -649,7 +666,7 @@ Counters, histograms (buckets from 5 ms to 300 s) and one gauge (label values co
 
 ## Pointing git at it
 
-For one owner, let git rewrite ordinary GitHub URLs, so existing clones, submodules and `git@github.com:` remotes just work:
+For one owner, let git rewrite ordinary GitHub URLs, so existing clones, submodules and `git@github.com:` remotes keep working:
 
 ```sh
 git config --global url."https://gate.example/managed/acme/".insteadOf "https://github.com/acme/"
