@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
+use serde_json::{Value, json};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 /// How much a request may do.
@@ -42,13 +43,85 @@ pub enum Credential {
         value: Option<String>,
         file: Option<PathBuf>,
     },
-    /// A GitHub App: installation tokens are minted and renewed in memory.
+    /// A GitHub App: installation tokens are minted and renewed in memory, one per repository and purpose (see [`AppScope`]).
     App {
         id: String,
         key_pem: String,
         installation_id: Option<u64>,
-        permissions: Option<serde_json::Value>,
+        /// The permissions asked for a fetch's token.
+        fetch: Value,
+        /// The permissions asked for an unmanaged push's token: never `workflows` (see [`check_unmanaged`]).
+        unmanaged: Value,
+        /// The permissions asked for a managed push's token; None asks for everything the installation has.
+        managed: Option<Value>,
+        scope: AppScope,
     },
+}
+
+/// What an App token is minted for: one repository (GitHub then refuses the token anywhere else), or the whole installation
+/// (fewer mints, for organizations that hit GitHub's rate limit on them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppScope {
+    Repository,
+    Installation,
+}
+
+/// A fetch reads the repository; `metadata` is what every token needs.
+pub fn default_fetch() -> Value {
+    json!({ "contents": "read", "metadata": "read" })
+}
+
+/// An unmanaged push writes branches, and nothing under `.github/workflows/` (GitHub wants `workflows` for that).
+pub fn default_unmanaged() -> Value {
+    json!({ "contents": "write", "metadata": "read" })
+}
+
+/// Refuses a permission set that is not a non-empty JSON object (GitHub reads an empty one as "everything").
+fn check_permissions(name: &str, v: &Value) -> Result<()> {
+    match v.as_object() {
+        Some(m) if !m.is_empty() => Ok(()),
+        _ => bail!("{name}: expected a JSON object of permissions, e.g. {{\"contents\":\"read\"}}"),
+    }
+}
+
+/// Whether `v` names `workflows` anywhere: as a key, or as a value, at any depth.
+fn names_workflows(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .any(|(k, v)| k == "workflows" || names_workflows(v)),
+        Value::Array(a) => a.iter().any(names_workflows),
+        Value::String(s) => s == "workflows",
+        _ => false,
+    }
+}
+
+/// An unmanaged push's token must never carry `workflows`: without it GitHub itself refuses a push that touches
+/// `.github/workflows/`, whatever gitgate's own checks let through.
+pub fn check_unmanaged(v: &Value) -> Result<()> {
+    check_permissions("GITGATE_APP_PERMISSIONS_UNMANAGED", v)?;
+    if names_workflows(v) {
+        bail!(
+            "GITGATE_APP_PERMISSIONS_UNMANAGED names workflows: an unmanaged push may never change .github/workflows/; remove it"
+        );
+    }
+    Ok(())
+}
+
+impl Credential {
+    /// A GitHub App with the documented defaults: per-repository tokens, read for fetches, write for unmanaged pushes,
+    /// everything the installation has for managed pushes.
+    pub fn app(id: impl Into<String>, key_pem: impl Into<String>) -> Credential {
+        Credential::App {
+            id: id.into(),
+            key_pem: key_pem.into(),
+            installation_id: None,
+            fetch: default_fetch(),
+            unmanaged: default_unmanaged(),
+            managed: None,
+            scope: AppScope::Repository,
+        }
+    }
 }
 
 impl std::fmt::Debug for Credential {
@@ -61,11 +134,13 @@ impl std::fmt::Debug for Credential {
             Credential::App {
                 id,
                 installation_id,
+                scope,
                 ..
             } => f
                 .debug_struct("App")
                 .field("id", id)
                 .field("installation_id", installation_id)
+                .field("scope", scope)
                 .finish_non_exhaustive(),
         }
     }
@@ -163,6 +238,13 @@ fn secret(name: &str) -> Result<Option<String>> {
     }
 }
 
+/// A JSON value from `NAME`, if set.
+fn json_var(name: &str) -> Result<Option<Value>> {
+    var(name)
+        .map(|v| serde_json::from_str(&v).with_context(|| format!("{name}: not JSON")))
+        .transpose()
+}
+
 fn list(name: &str) -> Vec<String> {
     var(name)
         .map(|v| {
@@ -246,17 +328,32 @@ impl Config {
                 ),
                 None => None,
             };
-            let permissions = match var("GITGATE_APP_PERMISSIONS") {
-                Some(v) => {
-                    Some(serde_json::from_str(&v).context("GITGATE_APP_PERMISSIONS: not JSON")?)
-                }
-                None => None,
+            let fetch = json_var("GITGATE_APP_PERMISSIONS_FETCH")?.unwrap_or_else(default_fetch);
+            check_permissions("GITGATE_APP_PERMISSIONS_FETCH", &fetch)?;
+            let unmanaged =
+                json_var("GITGATE_APP_PERMISSIONS_UNMANAGED")?.unwrap_or_else(default_unmanaged);
+            check_unmanaged(&unmanaged)?;
+            // Managed: its own setting, else the older one-for-all setting, else everything the installation has.
+            let managed = match json_var("GITGATE_APP_PERMISSIONS_MANAGED")? {
+                Some(v) => Some(v),
+                None => json_var("GITGATE_APP_PERMISSIONS")?,
+            };
+            if let Some(m) = &managed {
+                check_permissions("GITGATE_APP_PERMISSIONS_MANAGED", m)?;
+            }
+            let scope = match var("GITGATE_APP_TOKEN_SCOPE").as_deref() {
+                None | Some("repository") => AppScope::Repository,
+                Some("installation") => AppScope::Installation,
+                Some(v) => bail!("GITGATE_APP_TOKEN_SCOPE={v}: repository or installation"),
             };
             Credential::App {
                 id,
                 key_pem: key_pem.replace("\\n", "\n"),
                 installation_id,
-                permissions,
+                fetch,
+                unmanaged,
+                managed,
+                scope,
             }
         } else {
             let value = var("GITGATE_TOKEN");
@@ -336,5 +433,50 @@ impl Config {
                 webhook_secret: secret("GITGATE_AUDIT_WEBHOOK_SECRET")?,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unmanaged_permission_set_never_names_workflows() {
+        assert!(check_unmanaged(&default_unmanaged()).is_ok());
+        assert!(check_unmanaged(&json!({ "contents": "write", "pull_requests": "write" })).is_ok());
+        for bad in [
+            json!({ "contents": "write", "workflows": "write" }),
+            json!({ "contents": "write", "workflows": "read" }),
+            json!({ "contents": "write", "x": { "workflows": "write" } }),
+            json!({ "contents": "write", "x": ["workflows"] }),
+        ] {
+            let e = check_unmanaged(&bad).unwrap_err().to_string();
+            assert!(e.contains("names workflows"), "{bad}: {e}");
+        }
+        // Empty, or not an object: GitHub would read an empty set as everything the installation has.
+        for bad in [json!({}), json!("contents"), json!(["contents"])] {
+            assert!(check_unmanaged(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_app_defaults_are_narrow() {
+        let Credential::App {
+            fetch,
+            unmanaged,
+            managed,
+            scope,
+            ..
+        } = Credential::app("1", "key")
+        else {
+            unreachable!()
+        };
+        assert_eq!(fetch, json!({ "contents": "read", "metadata": "read" }));
+        assert_eq!(
+            unmanaged,
+            json!({ "contents": "write", "metadata": "read" })
+        );
+        assert_eq!(managed, None);
+        assert_eq!(scope, AppScope::Repository);
     }
 }
