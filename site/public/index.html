@@ -29,6 +29,8 @@
 <link rel="stylesheet" href="assets/layout/layout.css">
 <link rel="stylesheet" href="assets/icons/icon.css">
 <link rel="stylesheet" href="css/page.css">
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js"><link rel="modulepreload" href="assets/moments/lib.js"><link rel="modulepreload" href="assets/moments/letters-assemble/moment.js">
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
 <script src="assets/backgrounds/backgrounds.js"></script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"gitgate","url":"https://gitgate.ailio.dev/","description":"A git smart-HTTP gateway that adds one upstream credential (a GitHub App or a personal access token), so machines clone, fetch and push without logins of their own, in managed or unmanaged mode.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS","license":"https://opensource.org/licenses/MIT","codeRepository":"https://github.com/ailio-technologies-inc/gitgate","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
@@ -83,7 +85,7 @@
         <p class="hero__lead">Machines clone, fetch and push through gitgate, and it adds the one GitHub credential. No box needs a login of its own.</p>
         <div class="btn-row"><a class="btn btn--primary" href="#install">Install gitgate<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div>
       </div>
-      <div class="ly-collage span-8 start-5" role="img" aria-label="gitgate's audit log of pushes from each machine, a terminal where a clone goes through gitgate and a push to main is rejected, and the gitgate badge">
+      <div class="ly-collage span-7 start-6" role="img" aria-label="gitgate's audit log of pushes from each machine, a terminal where a clone goes through gitgate and a push to main is rejected, and the gitgate badge">
         <div class="ly-collage__set is-on">
           <div class="ly-piece pc-shot pc-at-shot pc-audit">
             <div class="audit__head"><span class="audit__mark"></span><b>gitgate</b><span>audit log</span><span class="audit__live">live</span></div>
@@ -135,22 +137,40 @@
         </div>
       </div>
       </div>
-      <div class="fill how-fig"><img class="wide-shot diagram" src="img/diagram.svg" alt="An agent VM, a build box and a laptop, none with a GitHub login, talk to gitgate, which holds the token or GitHub App. Managed mode passes any branch, tags and deletes to GitHub; unmanaged mode passes fetches and branches and refuses main, tags and release branches." loading="lazy" width="920" height="460"></div>
+      <div class="fill how-fig"><picture><source media="(max-width: 639px)" srcset="img/diagram-tall.svg" width="360" height="640"><img class="wide-shot diagram" src="img/diagram.svg" alt="An agent VM, a build box and a laptop, none with a GitHub login, talk to gitgate, which holds the token or GitHub App. Managed mode passes any branch, tags and deletes to GitHub; unmanaged mode passes fetches and branches and refuses main, tags and release branches." loading="lazy" width="920" height="460"></picture></div>
     </div>
   </section>
 
-  <section class="section" aria-labelledby="page-h">
+  <!-- letters-assemble (dealt moment): the statement's letters fly into the line as it rises through the screen -->
+  <section class="section statement" data-moment="letters-assemble" aria-labelledby="stmt-h">
+    <div class="wrap">
+      <h2 class="mo-la__type" id="stmt-h">Agents never hold the token</h2>
+      <p class="mo-la__sub">The GitHub credential stays in gitgate, which adds it to each request on the way out. An agent VM has nothing to leak and nothing to rotate, and it pushes only the branches its mode allows.</p>
+    </div>
+  </section>
+
+  <section class="section" id="runs" aria-labelledby="page-h">
     <div class="wrap">
       <div class="grid wide-grid">
         <div class="span-5 wide-copy">
           <h2 id="page-h">Where gitgate runs</h2>
           <p>Put one static binary for Linux or macOS, or a distroless image, on your own network. Serve HTTPS with its own certificate or behind Caddy, nginx or <code>tailscale serve</code>. Git LFS works through it, and so does stock <code>gh</code>. Point it at github.com or GitHub Enterprise Server.</p>
         </div>
-        <div class="span-7 start-6 runs">
+        <div class="span-7 start-6 run-term" role="img" aria-label="A terminal building and running the gitgate container, serving it on a tailnet with tailscale serve, and pointing git at it">
+          <div class="tap-term__bar"><i></i><i></i><i></i><span>build-box</span></div>
+          <pre><span class="p">$</span> docker build -t gitgate https://github.com/ailio-technologies-inc/gitgate.git
+<span class="p">$</span> docker run --env-file .env -p 8080:8080 gitgate
+<span class="dim">gitgate listening listen=0.0.0.0:8080</span>
+<span class="p">$</span> tailscale serve --bg 8080
+<span class="p">$</span> git config --global url."https://gate.acme.ts.net/unmanaged/acme/".insteadOf "https://github.com/acme/"
+<span class="p">$</span> git clone https://github.com/acme/infra
+<span class="dim">Cloning into 'infra'...</span> <span class="ok">through gitgate</span></pre>
+        </div>
+      </div>
+      <div class="runs">
             <div class="runs__group"><p class="t-label">Runs on</p><ul><li><img class="ic " src="img/icons/linux-tux.svg" alt="" width="34" height="40" loading="lazy"><b>Linux</b><span>static binary</span></li><li><img class="ic ic-ink" src="img/icons/apple.svg" alt="" width="33" height="40" loading="lazy"><b>macOS</b><span>static binary</span></li><li><img class="ic " src="img/icons/docker.svg" alt="" width="40" height="29" loading="lazy"><b>Docker</b><span>distroless image</span></li></ul></div>
             <div class="runs__group"><p class="t-label">Serves HTTPS behind</p><ul><li><img class="ic " src="img/icons/caddy.svg" alt="" width="40" height="40" loading="lazy"><b>Caddy</b><span>reverse proxy</span></li><li><img class="ic " src="img/icons/nginx.svg" alt="" width="35" height="40" loading="lazy"><b>nginx</b><span>reverse proxy</span></li><li><img class="ic ic-ink" src="img/icons/tailscale.svg" alt="" width="40" height="40" loading="lazy"><b>Tailscale</b><span>tailscale serve</span></li></ul></div>
-            <div class="runs__group"><p class="t-label">Talks to</p><ul><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>github.com</b><span>GitHub App or token</span></li><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>GitHub Enterprise</b><span>Server</span></li></ul></div>
-          </div>
+            <div class="runs__group"><p class="t-label">Works with</p><ul><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>github.com</b><span>GitHub App or token</span></li><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>GitHub Enterprise</b><span>Server</span></li><li><img class="ic " src="img/icons/git.svg" alt="" width="40" height="40" loading="lazy"><b>Git LFS</b><span>large files</span></li></ul></div>
       </div>
     </div>
   </section>
@@ -159,7 +179,7 @@
     <div class="wrap">
       <div class="grid tap-grid">
         <div class="span-5 tap-copy">
-          <h2 id="install-h">Install gitgate</h2>
+          <h2 id="install-h">Download and install gitgate</h2>
           <p>The script installs the release build and checks it against <code>SHA256SUMS</code> and its minisign signature. There is also <code>cargo install</code> and a Dockerfile.</p>
           <ul class="tap-list">
             <li><b>.env</b><br>a credential, the owners you serve, and who may use each mode</li>
