@@ -137,6 +137,8 @@ pub enum Rule {
     Repos,
     ReadOnly,
     Rate,
+    /// The pack content policy (`GITGATE_CONTENT_POLICY`): what the new commits change.
+    Content,
 }
 
 impl Rule {
@@ -151,6 +153,7 @@ impl Rule {
             Rule::Repos => "repos",
             Rule::ReadOnly => "read_only",
             Rule::Rate => "rate",
+            Rule::Content => "content",
         }
     }
 
@@ -164,6 +167,7 @@ impl Rule {
             "repos" => Rule::Repos,
             "read_only" => Rule::ReadOnly,
             "rate" => Rule::Rate,
+            "content" => Rule::Content,
             _ => return None,
         })
     }
