@@ -1,9 +1,12 @@
 //! gitgate: a git smart-HTTP gateway that adds an upstream credential (a GitHub App or a token), so machines on a private
 //! network clone, fetch and push without logins of their own, in one of two modes: managed (full access) or unmanaged
 //! (no protected branches, no tags).
+pub mod audit;
 pub mod config;
+pub mod metrics;
 pub mod pkt;
 pub mod proxy;
+pub mod report;
 pub mod upstream;
 
 use hyper::service::service_fn;
