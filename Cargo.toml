@@ -18,6 +18,7 @@ base64 = "0.23.1"
 bytes = "1.12.2"
 dotenvy = "0.15.7"
 futures-util = "0.3.34"
+graphql-parser = "0.4"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server", "client", "http1", "http2"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["ring", "http1", "http2", "webpki-roots", "tls12"] }

@@ -134,6 +134,11 @@ impl Audit {
     }
 
     pub fn record(&self, rec: &Record) {
+        self.write(rec)
+    }
+
+    /// Writes any record (a push [`Record`], an API write, ...) to every sink.
+    pub fn write(&self, rec: &impl Serialize) {
         let line = serde_json::to_string(rec).unwrap_or_default();
         tracing::info!(target: "gitgate::audit", "{line}");
         for tx in [&self.file, &self.hook].into_iter().flatten() {

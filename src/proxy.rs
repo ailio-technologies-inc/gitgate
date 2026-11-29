@@ -153,7 +153,10 @@ pub fn presented(headers: &HeaderMap) -> Option<String> {
         .ok()?;
         return raw.split_once(':').map(|(_, p)| p.to_string());
     }
-    v.strip_prefix("Bearer ").map(|t| t.trim().to_string())
+    // `token <secret>` is how gh sends GH_ENTERPRISE_TOKEN.
+    v.strip_prefix("Bearer ")
+        .or_else(|| v.strip_prefix("token "))
+        .map(|t| t.trim().to_string())
 }
 
 /// Who is calling, if anyone gitgate knows, and whether that caller may use `mode`.
@@ -184,6 +187,8 @@ pub struct State {
     pub limiter: Limiter,
     /// The branch ownership ledger, when `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` is on.
     pub ledger: Option<Ledger>,
+    /// The GitHub API leg's state.
+    pub ghapi: crate::ghapi::Leg,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
     defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
@@ -275,12 +280,13 @@ impl State {
             audit,
             limiter: Limiter::default(),
             ledger,
+            ghapi: crate::ghapi::Leg::default(),
             tls,
             defaults: Mutex::new(HashMap::new()),
         })
     }
 
-    async fn default_branch(
+    pub(crate) async fn default_branch(
         &self,
         owner: &str,
         repo: &str,
@@ -752,6 +758,9 @@ async fn serve(
             return text(StatusCode::OK, s);
         }
         _ => {}
+    }
+    if crate::ghapi::is_api(&path) {
+        return crate::ghapi::serve(state, peer, req, rid).await;
     }
     let Some(r) = route(
         req.method(),

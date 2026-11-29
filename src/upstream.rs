@@ -63,9 +63,21 @@ impl Api {
         bearer: &str,
         body: Option<Value>,
     ) -> Result<(u16, Value)> {
+        self.call_url(method, &format!("{}{}", self.base, path), bearer, body)
+            .await
+    }
+
+    /// The same, at a full URL (the GraphQL endpoint is not under the REST base on GitHub Enterprise Server).
+    pub async fn call_url(
+        &self,
+        method: Method,
+        url: &str,
+        bearer: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value)> {
         let req = Request::builder()
             .method(method)
-            .uri(format!("{}{}", self.base, path))
+            .uri(url)
             .header("authorization", format!("Bearer {bearer}"))
             .header("accept", "application/vnd.github+json")
             .header("user-agent", &self.user_agent)

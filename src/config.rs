@@ -175,6 +175,13 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// Unmanaged pushes may update only branches their caller created through gitgate (needs `state_dir`).
     pub branch_ownership: bool,
+    /// Serve the GitHub API leg (`/api/v3/...`, `/api/graphql`).
+    pub api_leg: bool,
+    /// The upstream GraphQL endpoint: `https://api.github.com/graphql`, or `https://<host>/api/graphql`.
+    pub api_graphql: String,
+    /// The permissions of an unmanaged caller's API reads and writes (App tokens, pinned to the repository).
+    pub api_read: serde_json::Value,
+    pub api_write: serde_json::Value,
     /// Built-in TLS: a PEM certificate chain and its key.
     pub tls: Option<(PathBuf, PathBuf)>,
     /// The user agent sent upstream when the caller's is not git's own.
@@ -208,6 +215,10 @@ impl Default for Config {
             rate_burst: 0,
             state_dir: None,
             branch_ownership: false,
+            api_leg: false,
+            api_graphql: "https://api.github.com/graphql".into(),
+            api_read: crate::ghapi::default_read(),
+            api_write: crate::ghapi::default_write(),
             tls: None,
             user_agent: BROWSER_UA.into(),
             max_command_bytes: 1024 * 1024,
@@ -286,6 +297,30 @@ fn num<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
             .parse()
             .map_err(|_| anyhow::anyhow!("{name}={v}: not a number")),
     }
+}
+
+/// GitHub's GraphQL endpoint for a REST base: `https://api.github.com/graphql`, or `https://<ghes>/api/graphql`.
+pub fn graphql_of(api: &str) -> String {
+    match api.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/graphql"),
+        None => format!("{api}/graphql"),
+    }
+}
+
+/// An API permission set: a JSON object that never names `workflows` and never writes contents.
+fn api_perms(name: &str, default: serde_json::Value) -> Result<serde_json::Value> {
+    let Some(v) = var(name) else {
+        return Ok(default);
+    };
+    let p: serde_json::Value =
+        serde_json::from_str(&v).with_context(|| format!("{name}: not JSON"))?;
+    let Some(o) = p.as_object().filter(|o| !o.is_empty()) else {
+        bail!("{name}: a non-empty JSON object of permissions");
+    };
+    if o.contains_key("workflows") || o.get("contents").and_then(|c| c.as_str()) == Some("write") {
+        bail!("{name}: the API leg's unmanaged tokens never hold workflows or contents write");
+    }
+    Ok(p)
 }
 
 /// `owner/repo` globs, lowercased (GitHub's names are case-insensitive).
@@ -407,6 +442,7 @@ impl Config {
             .unwrap_or_else(|| "https://api.github.com".into())
             .trim_end_matches('/')
             .to_string();
+        let api_graphql = var("GITGATE_API_GRAPHQL").unwrap_or_else(|| graphql_of(&api));
         Ok(Config {
             listen: var("GITGATE_LISTEN")
                 .unwrap_or_else(|| "127.0.0.1:8080".into())
@@ -426,6 +462,16 @@ impl Config {
             rate_burst: num("GITGATE_RATE_BURST", 0)?,
             state_dir,
             branch_ownership,
+            api_leg: flag("GITGATE_API_LEG", false)?,
+            api_graphql,
+            api_read: api_perms(
+                "GITGATE_APP_PERMISSIONS_API_READ",
+                crate::ghapi::default_read(),
+            )?,
+            api_write: api_perms(
+                "GITGATE_APP_PERMISSIONS_API_WRITE",
+                crate::ghapi::default_write(),
+            )?,
             tls: match (var("GITGATE_TLS_CERT_FILE"), var("GITGATE_TLS_KEY_FILE")) {
                 (Some(c), Some(k)) => Some((c.into(), k.into())),
                 (None, None) => None,

@@ -35,6 +35,12 @@
 - **Per-caller rate limits** (`GITGATE_RATE_LIMIT`, `GITGATE_RATE_BURST`, per caller `rate_per_minute`): `429` with
   `Retry-After`.
 
+- **The GitHub API leg** (`GITGATE_API_LEG=true`): `/api/v3/...` and `/api/graphql`, laid out as GitHub Enterprise Server,
+  so stock `gh` works through gitgate (`GH_HOST`, `GH_ENTERPRISE_TOKEN`; verified with gh 2.106.0 `gh pr create`). Unmanaged
+  callers may read their repositories, open **draft** pull requests from branches they may push, comment, and edit their own
+  pull requests, with App tokens pinned to the repository that never write contents or workflows; GraphQL is parsed
+  (fragments, variables) and checked operation by operation. Managed callers pass through. Writes are audited
+  (`"kind":"api"`). The `token <secret>` authorization scheme is accepted for callers.
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
 

@@ -50,6 +50,9 @@ with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unm
 - **Every push attributed.** Give each agent its own name and secret in a callers file: logs, metrics and a JSON audit record
   per push say who pushed what, and what GitHub actually did with each ref (GitHub answers `200` to a push it rejects ref by
   ref; gitgate reads the report as it streams by).
+- **Agents open their own pull requests.** With `GITGATE_API_LEG=true`, stock `gh` works through gitgate (`GH_HOST`,
+  `GH_ENTERPRISE_TOKEN`): unmanaged callers may open **draft** pull requests from branches they may push, comment, and read
+  checks, with a token pinned to the repository that cannot write code. See [the API leg](docs/configuration.md#the-github-api-leg).
 - **Fast.** Async Rust (tokio, hyper). Bodies stream in both directions with no buffering, except an unmanaged push's command
   section (a few hundred bytes). Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
   In the repository's own clone benchmark (see [Benchmark](#benchmark)) cloning through gitgate took the same time as
@@ -123,14 +126,15 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_UNMANAGED_BRANCHES` | the only branches unmanaged may write, e.g. `agent/{caller}/*` |
 | `GITGATE_UNMANAGED_REPOS`, `GITGATE_MANAGED_REPOS` | `owner/repo` globs each mode may reach |
 | `GITGATE_RATE_LIMIT` | requests a minute per caller |
+| `GITGATE_API_LEG` | serve a policy-checked GitHub API (`/api/v3`, `/api/graphql`) for `gh` |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
 | `GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE` | serve HTTPS itself (PEM; reloaded when the files change) |
 
 ## How it works
 
 - **Routing.** `GET .../info/refs?service=git-upload-pack|git-receive-pack` and `POST .../git-upload-pack|git-receive-pack`
-  are the only requests served. The owner must be in `GITGATE_OWNERS` when that is set. No GitHub API, LFS or web pages are
-  proxied.
+  are the git requests served. The owner must be in `GITGATE_OWNERS` when that is set. With the API leg on, `/api/v3/...` and
+  `/api/graphql` are served too, under their own allowlist. No web pages are proxied.
 - **Admission.** A caller is identified by its secret (a Basic password or Bearer token, matched against SHA-256 hashes) or its
   address (or, behind a trusted proxy, its `X-Forwarded-For` hop): a named caller from `GITGATE_CALLERS_FILE`, or the mode-wide
   `managed`/`unmanaged` settings. An unknown caller gets `401` and git's prompt for a password; a known one outside its modes
@@ -154,8 +158,9 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 
 ## Endpoints
 
-- git: `GET .../info/refs?service=git-upload-pack|git-receive-pack`, `POST .../git-upload-pack|git-receive-pack`. Nothing else
-  of GitHub is proxied: no API, no LFS, no web pages.
+- git: `GET .../info/refs?service=git-upload-pack|git-receive-pack`, `POST .../git-upload-pack|git-receive-pack`.
+- With `GITGATE_API_LEG=true`: `/api/v3/...` and `/api/graphql`, the GitHub API as GitHub Enterprise Server lays it out, so
+  `gh` works with `GH_HOST`. No web pages are proxied.
 - `/healthz` (alive), `/readyz` (holds an upstream credential), `/metrics` (Prometheus text). These are not admission-checked.
 
 ## Limits

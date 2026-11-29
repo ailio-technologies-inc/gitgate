@@ -255,6 +255,88 @@ Every push, accepted or not, produces one JSON record. It goes to the log under 
 - A managed push is recorded too. Its commands are read (not checked) on the way through; one gitgate cannot read (a
   compressed or signed push) is forwarded with no per-ref detail.
 
+## The GitHub API leg
+
+An agent that pushes a branch usually wants to open a pull request next. With the API leg on, gitgate also serves a narrow,
+policy-checked pass-through of GitHub's REST and GraphQL APIs, so stock `gh` works from a machine whose git goes through
+gitgate, with no GitHub token on that machine, as the same caller and in the same mode.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_API_LEG` | `false` | Serve `/api/v3/...` (REST) and `/api/graphql` (GraphQL). Off: those paths are a `404` and nothing new is exposed. |
+| `GITGATE_API_GRAPHQL` | from `GITGATE_API` | The upstream GraphQL endpoint: `https://api.github.com/graphql`, or `https://<host>/api/graphql` for GHES. |
+| `GITGATE_APP_PERMISSIONS_API_READ` | `{"contents":"read","metadata":"read","pull_requests":"read","issues":"read","checks":"read","statuses":"read","actions":"read"}` | An unmanaged caller's API reads (a GitHub App token pinned to the repository). |
+| `GITGATE_APP_PERMISSIONS_API_WRITE` | `{"pull_requests":"write","issues":"write","contents":"read","metadata":"read"}` | An unmanaged caller's allowed writes. gitgate refuses to start if it names `workflows` or `contents: write`. |
+
+### How gh reaches it
+
+`gh` treats any `GH_HOST` other than github.com as GitHub Enterprise Server: REST at `https://<host>/api/v3/`, GraphQL at
+`https://<host>/api/graphql`, and the token in `GH_ENTERPRISE_TOKEN`, sent as `Authorization: token <value>`. So, on the agent
+machine:
+
+```sh
+export GH_HOST=gate.example                 # gitgate's host name; gh only speaks HTTPS to it (TLS proxy or GITGATE_TLS_*)
+export GH_ENTERPRISE_TOKEN=<gitgate secret> # the caller's own secret; any value if the caller is admitted by address
+export GH_REPO=gate.example/acme/web        # see below
+git push origin HEAD:agent/agent-7/fix-dns
+gh pr create --head agent/agent-7/fix-dns --base main --title "Fix DNS" --body "..."
+```
+
+`gh` finds the repository from the git remotes, but a remote such as `https://gate.example/managed/acme/web` has three path
+parts and gh does not read it: set `GH_REPO` (or pass `-R acme/web`), or use mode-less remotes (`https://gate.example/acme/web`,
+which take `GITGATE_DEFAULT_MODE`), which gh reads as `acme/web` on `gate.example`. Pass `--head` so gh does not try to push.
+Verified with gh 2.106.0: `gh pr create` makes these calls, all served: a `repository(owner:, name:)` query, `GET /meta` (the
+GHES version check), `__type` introspection (GHES feature detection), the existing-pull-request query, and the
+`createPullRequest` mutation.
+
+### Which mode
+
+An API request has no mode in its URL. It runs in **managed** mode if the caller may use managed mode, unless it sends
+`X-Gitgate-Mode: unmanaged`; otherwise in **unmanaged** mode. Callers, repository allowlists (`repos`, `GITGATE_*_REPOS`),
+`GITGATE_OWNERS` and rate limits apply as for git. The caller's `Authorization` header is never forwarded; gitgate sends its own
+token.
+
+### Unmanaged: what is allowed
+
+Everything not listed is refused with `403` and a JSON `message` saying what is allowed (gh prints it).
+
+| Request | Allowed when | Token |
+| --- | --- | --- |
+| REST `GET`/`HEAD /repos/<owner>/<repo>/...` | the caller may reach the repository | read, pinned to the repository |
+| REST `GET /meta`, `GET /`, `GET /rate_limit` | always | none / metadata only |
+| GraphQL queries whose top-level fields are `repository`, `node`, `search`, `viewer`, `rateLimit`, `__typename`, `__schema`, `__type` | every `repository(owner:, name:)` and every `node(id:)` (looked up first) is in a repository the caller may reach, one repository per request | read, pinned to it (none named: metadata only, installation-wide) |
+| Create a pull request: GraphQL `createPullRequest(input: $input)`, REST `POST /repos/<o>/<r>/pulls` | **forced to draft**; the head is a branch of the same repository (no forks) that the caller may push under the unmanaged push rules (protected branches, the default branch, `GITGATE_UNMANAGED_BRANCHES` / the caller's `branches`, read-only, and with branch ownership on, owned by the caller) | write, pinned |
+| Comment: GraphQL `addComment` (`subjectId` an issue or pull request), REST `POST /repos/<o>/<r>/issues/<n>/comments` | in a repository the caller may reach | write, pinned |
+| Edit a pull request: GraphQL `updatePullRequest` (title, body, labels, assignees, milestone, projects), REST `PATCH /repos/<o>/<r>/pulls/<n>` (title and body only) | the pull request's head is a branch of its own repository that the caller may push | write, pinned |
+| Reviewers, labels, assignees: GraphQL `requestReviews`, `requestReviewsByLogin`, `addLabelsToLabelable`, `addAssigneesToAssignable`, `replaceActorsForAssignable`; REST `POST .../pulls/<n>/requested_reviewers`, `.../issues/<n>/labels`, `.../issues/<n>/assignees` | on such a pull request | write, pinned |
+
+GraphQL is read with a real parser: fragments are expanded, variables substituted, and every operation in the document must
+pass. A write's `input` must be a variable (gitgate rewrites `draft` in the variables); a literal input to
+`createPullRequest` is refused. Node ids are looked up with an installation-wide read token and cached for 10 minutes.
+Subscriptions are refused. Merging, marking ready for review, approving, closing, workflow runs, contents writes, releases,
+and anything outside `/repos/...` are refused: a person does those.
+
+### Managed
+
+Everything is passed through, with the managed push token (`GITGATE_APP_PERMISSIONS_MANAGED`, else
+`GITGATE_APP_PERMISSIONS`, else all the App has), pinned to the repository when the request names exactly one (REST path or
+GraphQL `repository(...)`), still within the caller's repository allowlist where a request names a repository. Pull requests
+are not forced to draft.
+
+### Tokens, logs and audit
+
+- With a GitHub App, every token is minted for the request's purpose: unmanaged reads and writes are pinned to one
+  repository and never hold `contents: write` or `workflows`, so even a policy mistake cannot push code. The App needs the
+  permissions asked for (at least Pull requests and Issues read/write, Checks, Statuses and Actions read for `gh pr checks`).
+- With a personal access token nothing can be narrowed: the API leg then relies on gitgate's allowlist and the token's own
+  scopes. Prefer an App.
+- A just-minted token GitHub has not caught up with is retried as on the git path (a `401` for any request, a `404` for reads).
+- One log line per API request (request id, caller, mode, method, path or GraphQL operations, repository, status);
+  `gitgate_api_requests_total{mode,caller,decision}`; and an audit record (`"kind":"api"`) for every write, forwarded or refused.
+- Pagination `Link` headers are rewritten to point back at gitgate (`https://<Host>/api/v3/...`); response bodies are passed
+  through untouched (their `url` fields still name GitHub).
+- Request bodies are read up to 1 MiB; responses stream.
+
 ## TLS
 
 | Variable | Meaning |
@@ -313,6 +395,7 @@ Counters (label values come from configuration or fixed sets, never from request
 | `gitgate_token_retries_total` | | ref advertisements asked again because a just-minted token was not honoured yet |
 | `gitgate_policy_evaluated_total` | `rule` | would-be refusals of rules in report-only mode |
 | `gitgate_rate_limited_total` | `caller` | requests refused by the caller's rate limit |
+| `gitgate_api_requests_total` | `mode`, `caller`, `decision` | API leg requests: `forwarded`, `refused`, `unknown_caller` |
 | `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
 
 ## Pointing git at it
