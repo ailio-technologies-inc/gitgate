@@ -229,11 +229,34 @@ impl Default for Config {
     }
 }
 
-fn var(name: &str) -> Option<String> {
+/// The `.env` file's settings, read at start and again on `SIGHUP`. They never override the process environment.
+static DOTENV: std::sync::RwLock<Option<std::collections::HashMap<String, String>>> =
+    std::sync::RwLock::new(None);
+
+/// Reads `.env` from the working directory, if there is one (again on every call, for a reload).
+pub fn load_dotenv() -> Result<()> {
+    let map = match dotenvy::from_path_iter(".env") {
+        Ok(iter) => iter
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()
+            .context(".env")?,
+        Err(e) if e.not_found() => Default::default(),
+        Err(e) => return Err(e).context(".env"),
+    };
+    *DOTENV.write().unwrap() = Some(map);
+    Ok(())
+}
+
+/// A setting: the environment's value, else `.env`'s; empty counts as unset.
+pub fn setting(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
+        .or_else(|| DOTENV.read().unwrap().as_ref()?.get(name).cloned())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+fn var(name: &str) -> Option<String> {
+    setting(name)
 }
 
 /// A value from `NAME`, or from the file named by `NAME_FILE` (for Kubernetes and Docker secrets).

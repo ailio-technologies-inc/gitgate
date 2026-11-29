@@ -57,6 +57,8 @@ with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unm
   section (a few hundred bytes). Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
   In the repository's own clone benchmark (see [Benchmark](#benchmark)) cloning through gitgate took the same time as
   cloning straight from the upstream.
+- **Operable.** `SIGHUP` reloads callers and policy (a kill switch for agent pushes: `GITGATE_UNMANAGED_READ_ONLY=true`),
+  one JSON audit record per push, labelled Prometheus metrics.
 - **Small.** One static binary, or a distroless image with no shell and a non-root user. Every setting is an environment
   variable.
 

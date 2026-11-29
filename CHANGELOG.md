@@ -41,6 +41,8 @@
   pull requests, with App tokens pinned to the repository that never write contents or workflows; GraphQL is parsed
   (fragments, variables) and checked operation by operation. Managed callers pass through. Writes are audited
   (`"kind":"api"`). The `token <secret>` authorization scheme is accepted for callers.
+- **Reload on `SIGHUP`**: `.env`, the callers file and the TLS files are read again and applied to new requests (revoke a
+  caller, switch unmanaged pushes off, change policy) without a restart; caches, metrics, buckets and the ledger carry over.
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
 
@@ -50,6 +52,9 @@
   `true`). Set it to `true` for the old behaviour, or `own` to let agents delete only their own branches.
 
 ### Changed
+
+- `.env` is no longer copied into the process environment; it is read as an overlay (the environment still wins), so it can
+  be read again on `SIGHUP`. `GITGATE_LOG` set only in `.env` now works too.
 
 - **GitHub App tokens are now per repository and per purpose by default.** Each token names the one repository it is for and
   only its purpose's permissions: fetches `{"contents":"read","metadata":"read"}`, unmanaged pushes

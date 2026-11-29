@@ -206,6 +206,7 @@ struct World {
     port: u16,
     upstream_port: u16,
     stand: Arc<Stand>,
+    live: Arc<gitgate::proxy::Live>,
     state: Arc<State>,
 }
 
@@ -272,13 +273,15 @@ impl World {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let state = Arc::new(State::new(cfg));
-        tokio::spawn(gitgate::serve(l, state.clone(), std::future::pending()));
+        let live = gitgate::proxy::Live::new(state.clone());
+        tokio::spawn(gitgate::serve_live(l, live.clone(), std::future::pending()));
         World {
             _dir: dir,
             root,
             port,
             upstream_port: up,
             stand,
+            live,
             state,
         }
     }
@@ -1099,4 +1102,56 @@ async fn gitgate_can_serve_tls_itself() {
     assert!(w.head("over-tls").await.is_some());
     let (ok, _) = git(work.path(), &["ls-remote", &w.url("unmanaged")]).await;
     assert!(!ok, "plain HTTP is not served on a TLS listener");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_applies_a_new_callers_file_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = two_agents(dir.path(), "");
+    let w = World::new(|c| c.callers = callers.clone()).await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(
+        git(tmp.path(), &["ls-remote", &w.as_caller("sa", "unmanaged")])
+            .await
+            .0
+    );
+    // agent-a is revoked and agent-c added; the policy changes too.
+    let mut cfg = w.state.cfg.clone();
+    cfg.callers = callers_file(
+        dir.path(),
+        &format!(
+            "[[caller]]\nname = \"agent-a\"\nsecret_sha256 = \"{}\"\nrevoked = true\n\n[[caller]]\nname = \"agent-c\"\nsecret_sha256 = \"{}\"\n",
+            sha("sa"),
+            sha("sc")
+        ),
+    );
+    cfg.policy.read_only = true;
+    cfg.listen = "127.0.0.1:1".parse().unwrap();
+    w.live.reload(cfg);
+    assert!(
+        !git(tmp.path(), &["ls-remote", &w.as_caller("sa", "unmanaged")])
+            .await
+            .0,
+        "revoked without a restart"
+    );
+    assert!(
+        git(tmp.path(), &["ls-remote", &w.as_caller("sc", "unmanaged")])
+            .await
+            .0,
+        "added without a restart"
+    );
+    let (ok, err) = w
+        .push(&w.as_caller("sc", "unmanaged"), &["HEAD:agent-c"])
+        .await;
+    assert!(!ok && err.contains("read-only"), "{err}");
+    let now = w.live.get();
+    assert!(
+        Arc::ptr_eq(&now.metrics, &w.state.metrics),
+        "metrics carry over"
+    );
+    assert!(
+        Arc::ptr_eq(&now.tokens, &w.state.tokens),
+        "the token cache carries over"
+    );
+    assert_eq!(now.cfg.listen, w.state.cfg.listen, "the listener stays");
 }

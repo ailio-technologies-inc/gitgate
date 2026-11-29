@@ -29,6 +29,17 @@ pub async fn serve(
     state: Arc<proxy::State>,
     shutdown: impl Future<Output = ()>,
 ) {
+    serve_live(listener, proxy::Live::new(state), shutdown).await
+}
+
+/// [`serve`] with a state that can be swapped while running ([`proxy::Live::reload`]): each request is served with the
+/// state current when it arrives.
+pub async fn serve_live(
+    listener: TcpListener,
+    live: Arc<proxy::Live>,
+    shutdown: impl Future<Output = ()>,
+) {
+    let state = live.get();
     let graceful = GracefulShutdown::new();
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -52,13 +63,13 @@ pub async fn serve(
             accepted = listener.accept() => {
                 let Ok((tcp, peer)) = accepted else { continue };
                 let _ = tcp.set_nodelay(true);
-                let state = state.clone();
+                let live = live.clone();
+                let tls = state.tls.as_ref().map(|(_, a)| a.clone());
                 let builder = builder.clone();
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
-                    let tls = state.tls.as_ref().map(|(_, a)| a.clone());
                     let svc = service_fn(move |req| {
-                        let state = state.clone();
+                        let state = live.get();
                         async move { Ok::<_, std::convert::Infallible>(proxy::handle(state, peer, req).await) }
                     });
                     let done = match tls {

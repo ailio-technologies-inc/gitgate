@@ -177,21 +177,52 @@ pub fn admitted(cfg: &Config, mode: Mode, ip: IpAddr, secret: Option<&str>) -> b
     identify(cfg, mode, ip, secret).is_ok()
 }
 
+/// Everything a request needs. A reload (`SIGHUP`) builds a new `State` with the new configuration that shares the
+/// long-lived parts (token cache, metrics, audit sinks, rate-limit buckets, ledger, TLS) with the old one.
 pub struct State {
     pub cfg: Config,
     pub client: HttpClient,
     pub api: Api,
-    pub tokens: Tokens,
-    pub metrics: Metrics,
-    pub audit: Audit,
-    pub limiter: Limiter,
+    pub tokens: Arc<Tokens>,
+    pub metrics: Arc<Metrics>,
+    pub audit: Arc<Audit>,
+    pub limiter: Arc<Limiter>,
     /// The branch ownership ledger, when `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` is on.
     pub ledger: Option<Ledger>,
     /// The GitHub API leg's state.
-    pub ghapi: crate::ghapi::Leg,
+    pub ghapi: Arc<crate::ghapi::Leg>,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
-    defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
+    defaults: Arc<Mutex<HashMap<String, (Option<String>, Instant)>>>,
+}
+
+/// The state requests are served with, swapped whole on a reload; a request keeps the state it started with.
+pub struct Live {
+    current: std::sync::RwLock<Arc<State>>,
+}
+
+impl Live {
+    pub fn new(state: Arc<State>) -> Arc<Live> {
+        Arc::new(Live {
+            current: std::sync::RwLock::new(state),
+        })
+    }
+
+    pub fn get(&self) -> Arc<State> {
+        self.current.read().unwrap().clone()
+    }
+
+    /// Applies a new configuration. What cannot change while running (the listener, the credential, the state directory,
+    /// the TLS files, the audit sinks) keeps its old value, with a warning.
+    pub fn reload(&self, cfg: Config) {
+        let old = self.get();
+        let next = old.reloaded(cfg);
+        *self.current.write().unwrap() = Arc::new(next);
+        if let Some((certs, _)) = &old.tls {
+            certs.reload(false);
+        }
+        tracing::info!("configuration reloaded");
+    }
 }
 
 impl State {
@@ -275,15 +306,74 @@ impl State {
             cfg,
             client,
             api,
-            tokens,
-            metrics,
-            audit,
-            limiter: Limiter::default(),
+            tokens: Arc::new(tokens),
+            metrics: Arc::new(metrics),
+            audit: Arc::new(audit),
+            limiter: Arc::new(Limiter::default()),
             ledger,
-            ghapi: crate::ghapi::Leg::default(),
+            ghapi: Arc::new(crate::ghapi::Leg::default()),
             tls,
-            defaults: Mutex::new(HashMap::new()),
+            defaults: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// This state with a new configuration (see [`Live::reload`]).
+    pub fn reloaded(&self, mut cfg: Config) -> State {
+        let old = &self.cfg;
+        let keep = |what: &str, changed: bool| {
+            if changed {
+                tracing::warn!("{what} changed: that takes a restart; the old value stays");
+            }
+        };
+        keep("GITGATE_LISTEN", cfg.listen != old.listen);
+        keep(
+            "the upstream credential",
+            format!("{:?}", cfg.credential) != format!("{:?}", old.credential),
+        );
+        keep(
+            "GITGATE_STATE_DIR / GITGATE_UNMANAGED_BRANCH_OWNERSHIP",
+            cfg.state_dir != old.state_dir || cfg.branch_ownership != old.branch_ownership,
+        );
+        keep(
+            "GITGATE_TLS_CERT_FILE / GITGATE_TLS_KEY_FILE",
+            cfg.tls != old.tls,
+        );
+        keep(
+            "the audit sinks",
+            cfg.audit.file != old.audit.file
+                || cfg.audit.webhook != old.audit.webhook
+                || cfg.audit.webhook_secret != old.audit.webhook_secret,
+        );
+        keep(
+            "GITGATE_API / GITGATE_UPSTREAM",
+            cfg.api != old.api || cfg.upstream != old.upstream,
+        );
+        cfg.listen = old.listen;
+        cfg.credential = old.credential.clone();
+        cfg.state_dir = old.state_dir.clone();
+        cfg.branch_ownership = old.branch_ownership;
+        cfg.tls = old.tls.clone();
+        cfg.audit = old.audit.clone();
+        cfg.api = old.api.clone();
+        cfg.upstream = old.upstream.clone();
+        let api = Api {
+            base: cfg.api.clone(),
+            user_agent: cfg.user_agent.clone(),
+            client: self.client.clone(),
+        };
+        State {
+            cfg,
+            client: self.client.clone(),
+            api,
+            tokens: self.tokens.clone(),
+            metrics: self.metrics.clone(),
+            audit: self.audit.clone(),
+            limiter: self.limiter.clone(),
+            ledger: self.ledger.clone(),
+            ghapi: self.ghapi.clone(),
+            tls: self.tls.clone(),
+            defaults: self.defaults.clone(),
+        }
     }
 
     pub(crate) async fn default_branch(

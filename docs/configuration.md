@@ -95,7 +95,7 @@ can differ per caller.
 
 | Variable | Meaning |
 | --- | --- |
-| `GITGATE_CALLERS_FILE` | A TOML file of `[[caller]]` tables. Read at start. |
+| `GITGATE_CALLERS_FILE` | A TOML file of `[[caller]]` tables. Read at start and on `SIGHUP` (see [Reloading](#reloading)). |
 
 ```toml
 [[caller]]
@@ -336,6 +336,22 @@ are not forced to draft.
 - Pagination `Link` headers are rewritten to point back at gitgate (`https://<Host>/api/v3/...`); response bodies are passed
   through untouched (their `url` fields still name GitHub).
 - Request bodies are read up to 1 MiB; responses stream.
+
+## Reloading
+
+`kill -HUP <pid>` (or `docker kill --signal HUP`, `systemctl reload`) makes gitgate read `.env`, the callers file and the TLS
+files again and apply the new settings to every request that arrives from then on; requests already running finish with the
+settings they started with. A configuration that does not load (a bad callers file, say) is refused with a log line and the
+running one stays. Revoking a caller, adding one, switching unmanaged pushes off (`GITGATE_UNMANAGED_READ_ONLY`), changing
+allowlists, policy, rate limits or the API leg all take effect without a restart. The token cache, the metrics, the
+rate-limit buckets, the ownership ledger and the audit queues carry over.
+
+These take a restart (a reload keeps the old value and logs a warning): `GITGATE_LISTEN`, the upstream credential settings
+(`GITGATE_TOKEN`, `GITGATE_APP_*`), `GITGATE_UPSTREAM`, `GITGATE_API`,
+`GITGATE_STATE_DIR`, `GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, the TLS file paths (their contents do reload) and the audit sinks.
+A token file (`GITGATE_TOKEN_FILE`) is re-read every minute regardless.
+
+The environment wins over `.env`, as at start: a variable set in gitgate's environment is not changed by editing `.env`.
 
 ## TLS
 
