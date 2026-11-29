@@ -123,7 +123,7 @@ pub fn upload_verdict(cfg: &config::Lfs, mode: Mode, objects: &[Object]) -> Verd
             (
                 i,
                 format!(
-                    "gitgate: this object is {} bytes, over the {max}-byte limit for LFS objects in unmanaged mode \
+                    "gitgate: {} bytes is over the {max}-byte limit on LFS objects in unmanaged mode \
                      (GITGATE_LFS_MAX_OBJECT_BYTES)",
                     o.size
                 ),
@@ -919,7 +919,7 @@ mod tests {
         };
         assert_eq!(over.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![1, 3]);
         assert!(
-            over[0].1.contains("101 bytes, over the 100-byte limit"),
+            over[0].1.contains("101 bytes is over the 100-byte limit"),
             "{}",
             over[0].1
         );
