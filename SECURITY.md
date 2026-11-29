@@ -20,8 +20,8 @@ a fix or a plan, as soon as we can manage; please give us a reasonable time to s
 
 - What the upstream credential itself may do. gitgate cannot grant more than its token or GitHub App has, and does not
   replace GitHub's branch protection; see "Limits" in the README.
-- A deployment with no admitted callers, or with the listener open to a network you did not mean to trust. gitgate has no TLS
-  or login of its own and is meant to run on a private network or behind a TLS proxy.
+- A deployment with no admitted callers, or with the listener open to a network you did not mean to trust. gitgate has no login
+  of its own and is meant to run on a private network, behind a TLS proxy, or with its own certificate.
 - Denial of service by a caller you admitted.
 
 Only the latest release is supported.
