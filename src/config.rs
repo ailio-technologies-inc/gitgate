@@ -1,6 +1,10 @@
 //! Every setting comes from the environment (a `.env` file is read first when present). See `.env.example`.
 
-use crate::{audit::Sinks, callers::Caller, pkt::Policy};
+use crate::{
+    audit::Sinks,
+    callers::Caller,
+    pkt::{Deletes, Policy, Rule},
+};
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
@@ -84,6 +88,18 @@ pub struct Config {
     /// Proxies whose `X-Forwarded-For` is believed for the caller's address.
     pub trusted_proxies: Vec<IpNet>,
     pub policy: Policy,
+    /// `owner/repo` globs each mode may reach; empty reaches every repository of the served owners. A caller's own
+    /// `repos` replace its mode's list.
+    pub managed_repos: Vec<String>,
+    pub unmanaged_repos: Vec<String>,
+    /// Requests per minute per caller (a token bucket); 0 is no limit. A caller's `rate_per_minute` replaces it.
+    pub rate_per_minute: u32,
+    /// How many requests a caller may make at once before the rate applies; 0 means the per-minute rate.
+    pub rate_burst: u32,
+    /// Where gitgate keeps state (the branch ownership ledger); none keeps none.
+    pub state_dir: Option<PathBuf>,
+    /// Unmanaged pushes may update only branches their caller created through gitgate (needs `state_dir`).
+    pub branch_ownership: bool,
     /// The user agent sent upstream when the caller's is not git's own.
     pub user_agent: String,
     pub max_command_bytes: usize,
@@ -109,6 +125,12 @@ impl Default for Config {
             callers: vec![],
             trusted_proxies: vec![],
             policy: Policy::default(),
+            managed_repos: vec![],
+            unmanaged_repos: vec![],
+            rate_per_minute: 0,
+            rate_burst: 0,
+            state_dir: None,
+            branch_ownership: false,
             user_agent: BROWSER_UA.into(),
             max_command_bytes: 1024 * 1024,
             upstream_timeout: Duration::from_secs(600),
@@ -181,6 +203,19 @@ fn num<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
     }
 }
 
+/// `owner/repo` globs, lowercased (GitHub's names are case-insensitive).
+fn repo_globs(name: &str) -> Result<Vec<String>> {
+    list(name)
+        .into_iter()
+        .map(|g| {
+            if !g.contains('/') {
+                bail!("{name}: {g}: an owner/repo pattern, e.g. acme/web or acme/api-*");
+            }
+            Ok(g.to_ascii_lowercase())
+        })
+        .collect()
+}
+
 /// The callers file's callers, then the callers the mode-wide settings stand for.
 fn load_callers() -> Result<Vec<Caller>> {
     let mut callers = match var("GITGATE_CALLERS_FILE") {
@@ -244,7 +279,26 @@ impl Config {
         }
         policy.protect_default_branch = flag("GITGATE_PROTECT_DEFAULT_BRANCH", true)?;
         policy.allow_tags = flag("GITGATE_UNMANAGED_ALLOW_TAGS", false)?;
-        policy.allow_deletes = flag("GITGATE_UNMANAGED_ALLOW_DELETES", true)?;
+        policy.deletes = match var("GITGATE_UNMANAGED_ALLOW_DELETES").as_deref() {
+            None | Some("0" | "false" | "no" | "off") => Deletes::No,
+            Some("1" | "true" | "yes" | "on") => Deletes::Yes,
+            Some("own") => Deletes::Own,
+            Some(v) => bail!("GITGATE_UNMANAGED_ALLOW_DELETES={v}: false, true or own"),
+        };
+        policy.branches = list("GITGATE_UNMANAGED_BRANCHES");
+        policy.read_only = flag("GITGATE_UNMANAGED_READ_ONLY", false)?;
+        for r in list("GITGATE_POLICY_EVALUATE") {
+            policy.evaluate.push(Rule::parse_evaluable(&r).with_context(|| {
+                format!("GITGATE_POLICY_EVALUATE: {r}: one of branches, deletes, ownership, repos, read_only, rate")
+            })?);
+        }
+        let state_dir = var("GITGATE_STATE_DIR").map(PathBuf::from);
+        let branch_ownership = flag("GITGATE_UNMANAGED_BRANCH_OWNERSHIP", false)?;
+        if branch_ownership && state_dir.is_none() {
+            bail!(
+                "GITGATE_UNMANAGED_BRANCH_OWNERSHIP needs GITGATE_STATE_DIR (where the ownership ledger is kept)"
+            );
+        }
         let upstream = var("GITGATE_UPSTREAM")
             .unwrap_or_else(|| "https://github.com".into())
             .trim_end_matches('/')
@@ -266,6 +320,12 @@ impl Config {
             callers: load_callers()?,
             trusted_proxies: nets("GITGATE_TRUSTED_PROXIES")?,
             policy,
+            managed_repos: repo_globs("GITGATE_MANAGED_REPOS")?,
+            unmanaged_repos: repo_globs("GITGATE_UNMANAGED_REPOS")?,
+            rate_per_minute: num("GITGATE_RATE_LIMIT", 0)?,
+            rate_burst: num("GITGATE_RATE_BURST", 0)?,
+            state_dir,
+            branch_ownership,
             user_agent: var("GITGATE_USER_AGENT").unwrap_or_else(|| BROWSER_UA.into()),
             max_command_bytes: num("GITGATE_MAX_COMMAND_BYTES", 1024 * 1024)?,
             upstream_timeout: Duration::from_secs(num("GITGATE_UPSTREAM_TIMEOUT_SECS", 600)?),

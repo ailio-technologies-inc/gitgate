@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     tracing::info!(listen = %cfg.listen, upstream = %cfg.upstream, credential = ?cfg.credential, "gitgate listening");
-    let state = Arc::new(State::new(cfg));
+    let state = Arc::new(State::try_new(cfg)?);
     gitgate::serve(listener, state, async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("SIGTERM");

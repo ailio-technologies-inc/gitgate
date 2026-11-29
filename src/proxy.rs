@@ -4,8 +4,10 @@ use crate::{
     audit::{self, Audit},
     callers::{self, Caller},
     config::{Config, Mode},
+    limit::Limiter,
     metrics::Metrics,
-    pkt::{self, Command, Commands},
+    ownership::{Ledger, Reserve},
+    pkt::{self, Command, Commands, Pusher, Refusal, Rule},
     report::{Report, Watch},
     upstream::{Api, Body, HttpClient, Minted, Tokens, full},
 };
@@ -162,12 +164,25 @@ pub struct State {
     pub tokens: Tokens,
     pub metrics: Metrics,
     pub audit: Audit,
+    pub limiter: Limiter,
+    /// The branch ownership ledger, when `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` is on.
+    pub ledger: Option<Ledger>,
     defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
 }
 
 impl State {
-    /// Builds the state and starts the audit sinks (inside a Tokio runtime).
+    /// Builds the state and starts the audit sinks (inside a Tokio runtime). Panics if the state directory cannot be
+    /// opened; see [`State::try_new`].
     pub fn new(cfg: Config) -> State {
+        State::try_new(cfg).expect("gitgate state")
+    }
+
+    /// Builds the state: opens the ownership ledger if it is on, and starts the audit sinks (inside a Tokio runtime).
+    pub fn try_new(cfg: Config) -> anyhow::Result<State> {
+        let ledger = match (&cfg.state_dir, cfg.branch_ownership) {
+            (Some(dir), true) => Some(Ledger::open(dir)?),
+            _ => None,
+        };
         let client = crate::upstream::client();
         let api = Api {
             base: cfg.api.clone(),
@@ -200,6 +215,14 @@ impl State {
                 "Upstream requests that failed or timed out.",
             ),
             (
+                "gitgate_policy_evaluated_total",
+                "Would-be refusals of rules in report-only mode (GITGATE_POLICY_EVALUATE), by rule.",
+            ),
+            (
+                "gitgate_rate_limited_total",
+                "Requests refused by a caller's rate limit, by caller.",
+            ),
+            (
                 "gitgate_token_retries_total",
                 "Ref advertisements asked again because a just-minted token was not honoured yet.",
             ),
@@ -216,15 +239,17 @@ impl State {
         ] {
             metrics.add(name, &[], 0);
         }
-        State {
+        Ok(State {
             cfg,
             client,
             api,
             tokens,
             metrics,
             audit,
+            limiter: Limiter::default(),
+            ledger,
             defaults: Mutex::new(HashMap::new()),
-        }
+        })
     }
 
     async fn default_branch(
@@ -314,6 +339,12 @@ struct Push {
     repo: String,
     started: Instant,
     commands: Vec<Command>,
+    /// Refs a rule in report-only mode would have refused.
+    evaluated: Vec<Refusal>,
+    /// Branches this push newly claimed in the ownership ledger (released again unless the upstream takes them), and
+    /// branches it deletes that the caller owns (released once the upstream deletes them).
+    claimed: Vec<String>,
+    deleting: Vec<String>,
 }
 
 impl Push {
@@ -344,7 +375,7 @@ impl Push {
     }
 
     /// gitgate refused the push: nothing went upstream.
-    fn refused(&self, state: &State, why: &str, refused: &[(String, String)]) {
+    fn refused(&self, state: &State, why: &str, refused: &[Refusal]) {
         let refs = self
             .commands
             .iter()
@@ -355,8 +386,8 @@ impl Push {
                 decision: "refused",
                 reason: refused
                     .iter()
-                    .find(|(r, _)| r == &c.reference)
-                    .map(|(_, w)| w.clone()),
+                    .find(|f| f.reference == c.reference)
+                    .map(|f| f.why.clone()),
                 upstream: None,
                 upstream_reason: None,
             })
@@ -401,17 +432,55 @@ impl Push {
                     Some(Err(why)) => (Some("ng"), Some(why.clone())),
                     None => (None, None),
                 };
+                let evaluated = self.evaluated.iter().find(|f| f.reference == c.reference);
                 audit::Ref {
                     reference: c.reference.clone(),
                     old: c.old.clone(),
                     new: c.new.clone(),
-                    decision: "forwarded",
-                    reason: None,
+                    decision: if evaluated.is_some() {
+                        "evaluated"
+                    } else {
+                        "forwarded"
+                    },
+                    reason: evaluated
+                        .map(|f| format!("{} (report-only): {}", f.rule.as_str(), f.why)),
                     upstream,
                     upstream_reason,
                 }
             })
             .collect();
+        if let Some(ledger) = &state.ledger
+            && (!self.claimed.is_empty() || !self.deleting.is_empty())
+        {
+            let landed = |b: &str| {
+                refs.iter().any(|r| {
+                    r.reference.strip_prefix("refs/heads/") == Some(b) && r.upstream == Some("ok")
+                })
+            };
+            let release: Vec<String> = self
+                .claimed
+                .iter()
+                .filter(|b| !landed(b))
+                .chain(self.deleting.iter().filter(|b| landed(b)))
+                .cloned()
+                .collect();
+            if !release.is_empty()
+                && let Ok(rt) = tokio::runtime::Handle::try_current()
+            {
+                let (ledger, repo, caller) = (
+                    ledger.clone(),
+                    self.repo.to_ascii_lowercase(),
+                    self.caller.clone(),
+                );
+                rt.spawn(async move {
+                    for b in release {
+                        if let Err(e) = ledger.release(&repo, &b, &caller).await {
+                            tracing::error!(repo, branch = b, "ownership ledger: {e:#}");
+                        }
+                    }
+                });
+            }
+        }
         let unpack_ok = report.unpack.as_deref() == Some("ok");
         let outcome = if status == 200 {
             audit::outcome(&refs, unpack_ok)
@@ -463,7 +532,7 @@ impl Push {
 fn in_band(
     commands: &[Command],
     capabilities: &[String],
-    refused: &[(String, String)],
+    refused: &[Refusal],
     banner: &str,
 ) -> Response<Body> {
     let report = pkt::refusal_report(commands, capabilities, refused, banner);
@@ -475,6 +544,117 @@ fn in_band(
     res.headers_mut()
         .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
     res
+}
+
+/// The ownership rule for an unmanaged push: a branch claimed by another caller is refused; an existing branch nobody
+/// claimed is refused unless it is in the caller's own `{caller}` namespace; a new branch (or an unclaimed one in the
+/// namespace) is to be claimed, and lands in `to_claim`.
+fn ownership_refusals(
+    commands: &[Command],
+    owners: &HashMap<String, Option<String>>,
+    who: &Pusher,
+    to_claim: &mut Vec<String>,
+) -> Vec<Refusal> {
+    let mut out = vec![];
+    for c in commands {
+        let Some(b) = c.reference.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        let refuse = |why: String| Refusal {
+            reference: c.reference.clone(),
+            why,
+            rule: Rule::Ownership,
+        };
+        match owners.get(b).cloned().flatten() {
+            Some(o) if o == who.caller => {}
+            Some(o) => out.push(refuse(format!(
+                "unmanaged: {b} belongs to {o} (created through gitgate); push a branch of your own"
+            ))),
+            None if c.is_delete() => {}
+            None if c.old.bytes().all(|x| x == b'0') || who.in_namespace(b) => to_claim.push(b.to_string()),
+            None => out.push(refuse(format!(
+                "unmanaged: {b} was not created through gitgate by {}; push a new branch of your own",
+                who.caller
+            ))),
+        }
+    }
+    out
+}
+
+/// Whether `owner/repo` matches one of `globs` (lowercase `owner/repo` patterns); an empty list matches everything.
+pub fn repo_allowed(globs: &[String], owner: &str, repo: &str) -> bool {
+    let name = format!("{owner}/{repo}").to_ascii_lowercase();
+    globs.is_empty() || globs.iter().any(|g| pkt::glob(g, &name))
+}
+
+/// The checks every admitted request passes before anything else: the caller's rate limit, the repository allowlist, and
+/// (for a push's ref discovery) read-only mode. `Some` is the refusal to send.
+fn admit_request(state: &State, caller: &Caller, r: &Route, rid: &str) -> Option<Response<Body>> {
+    let cfg = &state.cfg;
+    let who = caller.name.as_str();
+    let per_minute = caller.scope.rate_per_minute.unwrap_or(cfg.rate_per_minute);
+    if let Err(wait) = state.limiter.take(who, per_minute, cfg.rate_burst) {
+        if cfg.policy.enforces(Rule::Rate) {
+            state
+                .metrics
+                .inc("gitgate_rate_limited_total", &[("caller", who)]);
+            tracing::info!(request_id = rid, caller = who, owner = %r.owner, repo = %r.repo, wait, "rate limited");
+            let mut res = text(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "gitgate: caller {who} is over its rate limit ({per_minute} requests a minute); try again in {wait} s"
+                ),
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, wait.to_string().parse().unwrap());
+            return Some(res);
+        }
+        state
+            .metrics
+            .inc("gitgate_policy_evaluated_total", &[("rule", "rate")]);
+        tracing::info!(
+            request_id = rid,
+            caller = who,
+            "report-only: would rate-limit"
+        );
+    }
+    let globs = if !caller.scope.repos.is_empty() {
+        &caller.scope.repos
+    } else if r.mode == Mode::Managed {
+        &cfg.managed_repos
+    } else {
+        &cfg.unmanaged_repos
+    };
+    if !repo_allowed(globs, &r.owner, &r.repo) {
+        if cfg.policy.enforces(Rule::Repos) {
+            tracing::info!(request_id = rid, caller = who, mode = r.mode.as_str(), owner = %r.owner, repo = %r.repo, "repository not open to this caller");
+            // The same answer as a repository that does not exist, so names are not revealed.
+            return Some(text(
+                StatusCode::NOT_FOUND,
+                format!(
+                    "{}/{}: not found, or not open to this caller; ask the operator to add it to the caller's repos",
+                    r.owner, r.repo
+                ),
+            ));
+        }
+        state
+            .metrics
+            .inc("gitgate_policy_evaluated_total", &[("rule", "repos")]);
+        tracing::info!(request_id = rid, caller = who, owner = %r.owner, repo = %r.repo, "report-only: repository not in the allowlist");
+    }
+    let read_only = r.mode == Mode::Unmanaged && (cfg.policy.read_only || caller.scope.read_only);
+    if read_only
+        && r.path == "info/refs?service=git-receive-pack"
+        && cfg.policy.enforces(Rule::ReadOnly)
+    {
+        return Some(text(
+            StatusCode::FORBIDDEN,
+            format!(
+                "gitgate: pushes are switched off for {who} for now (read-only); fetches still work. Ask an operator."
+            ),
+        ));
+    }
+    None
 }
 
 /// Reads a push body up to the end of its command section (at most `cap` bytes).
@@ -590,6 +770,9 @@ async fn serve(
         }
     };
     let who = caller.name.as_str();
+    if let Some(res) = admit_request(&state, caller, &r, rid) {
+        return res;
+    }
     state
         .metrics
         .inc("gitgate_requests_total", &[("mode", m), ("caller", who)]);
@@ -632,6 +815,9 @@ async fn serve(
             repo: format!("{}/{}", r.owner, r.repo),
             started: Instant::now(),
             commands: vec![],
+            evaluated: vec![],
+            claimed: vec![],
+            deleting: vec![],
         };
         let capabilities = match parsed {
             Commands::Complete {
@@ -662,23 +848,123 @@ async fn serve(
             } else {
                 Some(None)
             };
-            let refused = match &default {
-                Some(d) => pkt::refusals(&p.commands, d.as_deref(), &state.cfg.policy),
+            let mut policy = state.cfg.policy.clone();
+            policy.read_only |= caller.scope.read_only;
+            let branches = if caller.scope.branches.is_empty() {
+                &state.cfg.policy.branches
+            } else {
+                &caller.scope.branches
+            };
+            let repo_key = p.repo.to_ascii_lowercase();
+            // Who holds each branch of the push, from the ownership ledger.
+            let mut owners: HashMap<String, Option<String>> = HashMap::new();
+            if let Some(ledger) = &state.ledger {
+                for c in &p.commands {
+                    if let Some(b) = c.reference.strip_prefix("refs/heads/") {
+                        match ledger.owner(&repo_key, b).await {
+                            Ok(o) => {
+                                owners.insert(b.to_string(), o.map(|c| c.caller));
+                            }
+                            Err(e) => {
+                                tracing::error!(request_id = rid, "ownership ledger: {e:#}");
+                                return text(
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "unmanaged: the branch ownership ledger is unavailable, so the push is refused; try again shortly",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let owns = |b: &str| matches!(owners.get(b), Some(Some(o)) if o == who);
+            let pusher = Pusher {
+                caller: who,
+                branches,
+                owns: &owns,
+            };
+            let mut to_claim: Vec<String> = vec![];
+            let found = match &default {
+                Some(d) => {
+                    let mut found = pkt::refusals(&p.commands, d.as_deref(), &policy, &pusher);
+                    if state.ledger.is_some() {
+                        found.extend(ownership_refusals(&p.commands, &owners, &pusher, &mut to_claim));
+                    }
+                    found
+                }
                 None => p
                     .commands
                     .iter()
-                    .map(|c| {
-                        (
-                            c.reference.clone(),
-                            "unmanaged: could not learn the default branch, so the push is refused; try again shortly"
-                                .to_string(),
-                        )
+                    .map(|c| Refusal {
+                        reference: c.reference.clone(),
+                        why: "unmanaged: could not learn the default branch, so the push is refused; try again shortly"
+                            .to_string(),
+                        rule: Rule::Protected,
                     })
                     .collect(),
             };
+            let (refused, evaluated): (Vec<Refusal>, Vec<Refusal>) =
+                found.into_iter().partition(|f| policy.enforces(f.rule));
+            for f in &evaluated {
+                state.metrics.inc(
+                    "gitgate_policy_evaluated_total",
+                    &[("rule", f.rule.as_str())],
+                );
+                tracing::info!(request_id = rid, caller = who, owner = %r.owner, repo = %r.repo, reference = %f.reference, rule = f.rule.as_str(), "report-only: would refuse: {}", f.why);
+            }
+            p.evaluated = evaluated;
+            let mut refused = refused;
+            if refused.is_empty()
+                && let Some(ledger) = &state.ledger
+                && !to_claim.is_empty()
+            {
+                let items: Vec<(&str, &str)> = to_claim
+                    .iter()
+                    .map(|b| (repo_key.as_str(), b.as_str()))
+                    .collect();
+                match ledger.reserve_all(&items, who, rid).await {
+                    Ok(got) => {
+                        for (b, g) in to_claim.iter().zip(&got) {
+                            match g {
+                                Reserve::New => p.claimed.push(b.clone()),
+                                Reserve::Yours => {}
+                                Reserve::Taken(c) => {
+                                    let f = Refusal {
+                                        reference: format!("refs/heads/{b}"),
+                                        why: format!(
+                                            "unmanaged: {b} belongs to {}; push a branch of your own",
+                                            c.caller
+                                        ),
+                                        rule: Rule::Ownership,
+                                    };
+                                    if policy.enforces(Rule::Ownership) {
+                                        refused.push(f);
+                                    } else {
+                                        p.evaluated.push(f);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(request_id = rid, "ownership ledger: {e:#}");
+                        return text(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "unmanaged: the branch ownership ledger is unavailable, so the push is refused; try again shortly",
+                        );
+                    }
+                }
+            }
+            p.deleting = p
+                .commands
+                .iter()
+                .filter(|c| c.is_delete())
+                .filter_map(|c| c.reference.strip_prefix("refs/heads/"))
+                .filter(|b| owns(b))
+                .map(String::from)
+                .collect();
             if !refused.is_empty() {
                 p.refused(&state, "policy", &refused);
-                tracing::info!(request_id = rid, %ip, caller = who, owner = %r.owner, repo = %r.repo, refs = ?refused.iter().map(|(r, _)| r).collect::<Vec<_>>(), "push refused");
+                tracing::info!(request_id = rid, %ip, caller = who, owner = %r.owner, repo = %r.repo, refs = ?refused.iter().map(|f| &f.reference).collect::<Vec<_>>(), "push refused");
                 return in_band(
                     &p.commands,
                     &capabilities,

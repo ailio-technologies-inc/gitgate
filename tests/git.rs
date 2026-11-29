@@ -298,8 +298,14 @@ impl World {
         let work = tempfile::tempdir_in(&self.root).unwrap();
         let (ok, err) = git(work.path(), &["clone", "-q", url, "."]).await;
         assert!(ok, "clone: {err}");
+        // A message of its own, so two pushes in the same second are not the same commit.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let msg = format!(
+            "two {}",
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         assert!(
-            git(work.path(), &["commit", "-q", "--allow-empty", "-m", "two"])
+            git(work.path(), &["commit", "-q", "--allow-empty", "-m", &msg])
                 .await
                 .0
         );
@@ -725,4 +731,299 @@ async fn responses_carry_a_request_id() {
         .await
         .unwrap();
     assert_eq!(res.headers()["x-request-id"].len(), 16);
+}
+
+/// Two named callers, agent-a (secret "sa") and agent-b (secret "sb"), unmanaged only; `extra` is appended to agent-a.
+fn two_agents(dir: &Path, extra_a: &str) -> Vec<gitgate::callers::Caller> {
+    callers_file(
+        dir,
+        &format!(
+            "[[caller]]\nname = \"agent-a\"\nsecret_sha256 = \"{}\"\n{extra_a}\n\n[[caller]]\nname = \"agent-b\"\nsecret_sha256 = \"{}\"\n",
+            sha("sa"),
+            sha("sb")
+        ),
+    )
+}
+
+impl World {
+    fn as_caller(&self, secret: &str, mode: &str) -> String {
+        self.url(mode)
+            .replace("http://", &format!("http://x:{secret}@"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shallow_clone_can_push_its_branch() {
+    let w = World::new(|_| {}).await;
+    // Give the repository some history, so a depth-1 clone is really shallow.
+    let work = tempfile::tempdir_in(&w.root).unwrap();
+    assert!(
+        git(work.path(), &["clone", "-q", &w.url("managed"), "."])
+            .await
+            .0
+    );
+    for m in ["two", "three"] {
+        assert!(
+            git(work.path(), &["commit", "-q", "--allow-empty", "-m", m])
+                .await
+                .0
+        );
+    }
+    assert!(
+        git(work.path(), &["push", "-q", "origin", "HEAD:feature"])
+            .await
+            .0
+    );
+    let shallow = tempfile::tempdir_in(&w.root).unwrap();
+    let (ok, err) = git(
+        shallow.path(),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--branch",
+            "feature",
+            &w.url("unmanaged"),
+            ".",
+        ],
+    )
+    .await;
+    assert!(ok, "{err}");
+    assert!(shallow.path().join(".git/shallow").exists());
+    assert!(
+        git(
+            shallow.path(),
+            &["commit", "-q", "--allow-empty", "-m", "four"]
+        )
+        .await
+        .0
+    );
+    let (ok, err) = git(shallow.path(), &["push", "origin", "HEAD:agent-shallow"]).await;
+    assert!(ok, "{err}");
+    assert!(w.head("agent-shallow").await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_push_only_their_own_namespace_and_delete_only_their_own_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = two_agents(dir.path(), "");
+    let w = World::new(|c| {
+        c.callers = callers;
+        c.policy.branches = vec!["agent/{caller}/*".into()];
+        c.policy.deletes = gitgate::pkt::Deletes::Own;
+    })
+    .await;
+    let (ok, err) = w
+        .push(&w.as_caller("sa", "unmanaged"), &["HEAD:agent/agent-a/fix"])
+        .await;
+    assert!(ok, "{err}");
+    for r in ["agent/agent-b/fix", "feature", "scratch"] {
+        let (ok, err) = w
+            .push(&w.as_caller("sa", "unmanaged"), &[&format!("HEAD:{r}")])
+            .await;
+        assert!(!ok, "{r}");
+        assert!(
+            err.contains("agent-a may push only branches matching agent/agent-a/*"),
+            "{err}"
+        );
+    }
+    let (ok, err) = w
+        .push(&w.as_caller("sb", "unmanaged"), &[":agent/agent-a/fix"])
+        .await;
+    assert!(!ok);
+    assert!(
+        err.contains("agent-b may push only branches matching agent/agent-b/*"),
+        "{err}"
+    );
+    let (ok, err) = w
+        .push(&w.as_caller("sa", "unmanaged"), &[":agent/agent-a/fix"])
+        .await;
+    assert!(ok, "{err}");
+    assert_eq!(w.head("agent/agent-a/fix").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_are_refused_by_default_in_unmanaged_mode() {
+    let w = World::new(|_| {}).await;
+    let (ok, err) = w.push(&w.url("unmanaged"), &[":feature"]).await;
+    assert!(!ok);
+    assert!(err.contains("unmanaged: no deletes"), "{err}");
+    assert!(w.head("feature").await.is_some());
+    let (ok, err) = w.push(&w.url("managed"), &[":feature"]).await;
+    assert!(ok, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repository_allowlists_hide_other_repositories() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut callers = two_agents(dir.path(), "repos = [\"acme/demo\"]");
+    callers.extend(from_mode_settings(vec![], Some("m"), vec![], None));
+    let w = World::new(|c| {
+        c.callers = callers;
+        c.unmanaged_repos = vec!["acme/other-*".into()];
+    })
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (ok, err) = git(tmp.path(), &["ls-remote", &w.as_caller("sb", "unmanaged")]).await;
+    assert!(!ok);
+    assert!(
+        err.contains("not found, or not open to this caller"),
+        "{err}"
+    );
+    assert!(
+        git(tmp.path(), &["ls-remote", &w.as_caller("sa", "unmanaged")])
+            .await
+            .0,
+        "agent-a's own list"
+    );
+    assert!(
+        git(tmp.path(), &["ls-remote", &w.as_caller("m", "managed")])
+            .await
+            .0,
+        "managed has no list"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn report_only_rules_log_and_count_but_do_not_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("audit.jsonl");
+    let w = World::new(|c| {
+        c.policy.branches = vec!["agent/*".into()];
+        c.policy.evaluate = vec![gitgate::pkt::Rule::Branches];
+        c.audit.file = Some(log.clone());
+    })
+    .await;
+    let (ok, err) = w
+        .push(&w.url("unmanaged"), &["HEAD:not-an-agent-branch"])
+        .await;
+    assert!(ok, "{err}");
+    let (ok, _) = w.push(&w.url("unmanaged"), &["HEAD:main"]).await;
+    assert!(!ok, "older rules still enforce");
+    let recs = audit(&log, 2).await;
+    assert_eq!(recs[0]["refs"][0]["decision"], "evaluated");
+    assert!(
+        recs[0]["refs"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("branches (report-only)")
+    );
+    assert_eq!(recs[0]["outcome"], "accepted");
+    assert_eq!(
+        w.state
+            .metrics
+            .get("gitgate_policy_evaluated_total", &[("rule", "branches")]),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_over_its_rate_limit_is_told_when_to_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = two_agents(dir.path(), "rate_per_minute = 2");
+    let w = World::new(|c| c.callers = callers).await;
+    let client = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        .build_http::<Full<Bytes>>();
+    let get = || {
+        Request::get(format!(
+            "{}/info/refs?service=git-upload-pack",
+            w.url("unmanaged")
+        ))
+        .header("authorization", format!("Basic {}", base64_encode("x:sa")))
+        .body(Full::new(Bytes::new()))
+        .unwrap()
+    };
+    assert_eq!(client.request(get()).await.unwrap().status(), 200);
+    assert_eq!(client.request(get()).await.unwrap().status(), 200);
+    let res = client.request(get()).await.unwrap();
+    assert_eq!(res.status(), 429);
+    assert_eq!(res.headers()["retry-after"], "30");
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(
+        git(tmp.path(), &["ls-remote", &w.as_caller("sb", "unmanaged")])
+            .await
+            .0,
+        "agent-b has its own bucket"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_caller_fetches_but_cannot_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = two_agents(dir.path(), "read_only = true");
+    let w = World::new(|c| c.callers = callers).await;
+    let (ok, err) = w
+        .push(&w.as_caller("sa", "unmanaged"), &["HEAD:agent-ro"])
+        .await;
+    assert!(!ok);
+    assert!(
+        err.contains("pushes are switched off for agent-a for now (read-only)"),
+        "{err}"
+    );
+    let (ok, err) = w
+        .push(&w.as_caller("sb", "unmanaged"), &["HEAD:agent-rw"])
+        .await;
+    assert!(ok, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn branch_ownership_lets_an_agent_update_only_branches_it_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let callers = two_agents(dir.path(), "");
+    let state = dir.path().join("state");
+    let w = World::new(|c| {
+        c.callers = callers;
+        c.state_dir = Some(state.clone());
+        c.branch_ownership = true;
+        c.policy.deletes = gitgate::pkt::Deletes::Own;
+    })
+    .await;
+    let a = w.as_caller("sa", "unmanaged");
+    let b = w.as_caller("sb", "unmanaged");
+    let (ok, err) = w.push(&a, &["HEAD:shared"]).await;
+    assert!(ok, "{err}");
+    let (ok, err) = w.push(&a, &["+HEAD:shared"]).await;
+    assert!(ok, "its own branch, again: {err}");
+    let (ok, err) = w.push(&b, &["+HEAD:shared"]).await;
+    assert!(!ok);
+    assert!(err.contains("shared belongs to agent-a"), "{err}");
+    let (ok, err) = w.push(&a, &["+HEAD:feature"]).await;
+    assert!(!ok, "created outside gitgate");
+    assert!(
+        err.contains("feature was not created through gitgate by agent-a"),
+        "{err}"
+    );
+    let (ok, err) = w.push(&b, &[":shared"]).await;
+    assert!(!ok, "not b's to delete: {err}");
+    // A first push the upstream rejects claims nothing.
+    let hook = w.root.join(OWNER).join("demo.git/hooks/update");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ncase \"$1\" in refs/heads/nope*) exit 1;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (ok, _) = w.push(&a, &["HEAD:nope"]).await;
+    assert!(!ok);
+    let ledger = w.state.ledger.clone().unwrap();
+    for _ in 0..50 {
+        if ledger.owner("acme/demo", "nope").await.unwrap().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ledger.owner("acme/demo", "nope").await.unwrap(), None);
+    // The owner deletes its branch; the claim goes with it.
+    let (ok, err) = w.push(&a, &[":shared"]).await;
+    assert!(ok, "{err}");
+    for _ in 0..50 {
+        if ledger.owner("acme/demo", "shared").await.unwrap().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ledger.owner("acme/demo", "shared").await.unwrap(), None);
+    let (ok, err) = w.push(&b, &["HEAD:shared"]).await;
+    assert!(ok, "free again: {err}");
 }

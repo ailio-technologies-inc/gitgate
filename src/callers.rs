@@ -139,7 +139,7 @@ pub fn parse(text: &str) -> Result<Vec<Caller>> {
             from,
             managed,
             scope: Scope {
-                repos: e.repos,
+                repos: e.repos.iter().map(|r| r.to_ascii_lowercase()).collect(),
                 branches: e.branches,
                 read_only: e.read_only,
                 rate_per_minute: e.rate_per_minute,
