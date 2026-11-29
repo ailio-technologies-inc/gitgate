@@ -5,7 +5,11 @@ edition = "2024"
 description = "A git smart-HTTP gateway: machines push and pull through it with no GitHub login, in managed or unmanaged mode"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ailio-technologies-inc/gitgate"
-keywords = ["git", "github", "proxy", "gateway"]
+homepage = "https://gitgate.ailio.dev"
+documentation = "https://github.com/ailio-technologies-inc/gitgate/tree/main/docs"
+readme = "README.md"
+keywords = ["git", "github", "gateway", "proxy", "credentials"]
+exclude = ["site/", "docs/", ".github/", "install.sh"]
 categories = ["development-tools", "network-programming"]
 
 [dependencies]
@@ -13,23 +17,28 @@ anyhow = "1.0.105"
 base64 = "0.23.1"
 bytes = "1.12.2"
 dotenvy = "0.15.7"
+flate2 = "1"
 futures-util = "0.3.34"
+graphql-parser = "0.4"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["server", "client", "http1", "http2"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["ring", "http1", "http2", "webpki-roots", "tls12"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server-auto", "client-legacy", "http1", "http2", "server-graceful"] }
 ipnet = "2.12.2"
+redb = "5.0.0"
 ring = "0.17.14"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "process", "io-util", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+toml = "0.9"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 
 [dev-dependencies]
 base64 = "0.23.1"
-tempfile = "3.27.0"
 
 [profile.release]
 lto = "fat"

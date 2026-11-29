@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="613" height="351" viewBox="0 0 613 351" role="img" aria-label="an agent VM: unmanaged">
+<rect width="613" height="351" rx="12" fill="#0b141b"/><rect x="0.5" y="0.5" width="612" height="350" rx="11.5" fill="none" stroke="#22343f"/>
+<path d="M0 36.5H613" stroke="#1b2b35"/><g fill="#2b4150"><circle cx="18" cy="18" r="5"/><circle cx="34" cy="18" r="5"/><circle cx="50" cy="18" r="5"/></g>
+<text x="70" y="22.5" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#e3edf1">an agent VM: unmanaged</text>
+<text x="16" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#2fd39a">$ </tspan><tspan fill="#f2f8fa" font-weight="600">git push origin fix-dns</tspan></text>
+<text x="16" y="83" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">To http://127.0.0.1:8080/acme/infra.git</tspan></text>
+<text x="16" y="102" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7fe8c1"> * [new branch]      fix-dns -&gt; fix-dns</tspan></text>
+<text x="16" y="121" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc"></tspan></text>
+<text x="16" y="140" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#2fd39a">$ </tspan><tspan fill="#f2f8fa" font-weight="600">git push origin HEAD:main</tspan></text>
+<text x="16" y="159" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#f6c777">remote: gitgate: push refused (unmanaged mode; push a branch of your own)</tspan></text>
+<text x="16" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">To http://127.0.0.1:8080/acme/infra.git</tspan></text>
+<text x="16" y="197" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#ff9a9a"> ! [remote rejected] HEAD -&gt; main (unmanaged: main is protected)</tspan></text>
+<text x="16" y="216" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7f95a1">error: failed to push some refs to 'http://127.0.0.1:8080/acme/infra.git'</tspan></text>
+<text x="16" y="235" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc"></tspan></text>
+<text x="16" y="254" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#2fd39a">$ </tspan><tspan fill="#f2f8fa" font-weight="600">git push origin v1.0</tspan></text>
+<text x="16" y="273" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#f6c777">remote: gitgate: push refused (unmanaged mode; push a branch of your own)</tspan></text>
+<text x="16" y="292" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#c9d6dc">To http://127.0.0.1:8080/acme/infra.git</tspan></text>
+<text x="16" y="311" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#ff9a9a"> ! [remote rejected] v1.0 -&gt; v1.0 (unmanaged: no tags (a tag cuts a release))</tspan></text>
+<text x="16" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" xml:space="preserve"><tspan fill="#7f95a1">error: failed to push some refs to 'http://127.0.0.1:8080/acme/infra.git'</tspan></text>
+</svg>

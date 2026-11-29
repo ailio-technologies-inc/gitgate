@@ -1,0 +1,126 @@
+name: release
+# A pushed tag v* builds every target, signs SHA256SUMS with minisign and publishes the GitHub release.
+# Run by hand (workflow_dispatch) it only builds, to check the targets before tagging.
+# Needs the repository secrets MINISIGN_SECRET_KEY and MINISIGN_PASSWORD, and the matching public key in install.sh (docs/releases.md).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { target: aarch64-apple-darwin, os: macos-latest, zig: false }
+          - { target: x86_64-apple-darwin, os: macos-latest, zig: false }
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          want="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [ "${GITHUB_REF_NAME#v}" = "$want" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        if: matrix.zig
+        with:
+          tool: cargo-zigbuild
+      - name: Build (zig, static musl)
+        if: matrix.zig
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}
+      - name: Build (native)
+        if: ${{ !matrix.zig }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Check the binary
+        shell: bash
+        run: |
+          bin="target/${{ matrix.target }}/release/gitgate"
+          file "$bin"
+          case "${{ matrix.target }}" in
+            *linux-musl) file "$bin" | grep -Eq 'statically linked|static-pie linked' ;;
+          esac
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-musl|aarch64-apple-darwin) "$bin" --version ;;
+          esac
+      - name: Archive
+        shell: bash
+        run: |
+          name="gitgate-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/gitgate" .env.example README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gitgate-${{ matrix.target }}
+          path: dist/gitgate-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          ls -l
+          set -- gitgate-*.tar.gz; [ "$#" -eq 4 ]
+          sha256sum gitgate-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign SHA256SUMS
+        working-directory: dist
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m SHA256SUMS -t "gitgate $GITHUB_REF_NAME SHA256SUMS" > /dev/null
+          rm -f "$key"
+      - name: Verify against the public key in the source
+        working-directory: dist
+        run: |
+          pk="$(sed -n 's/^PUBLIC_KEY="\(.*\)"$/\1/p' ../install.sh)"
+          case "$pk" in RW_REPLACE*|"") echo "install.sh has no release public key yet (TODO(owner))"; exit 1 ;; esac
+          minisign -Vm SHA256SUMS -P "$pk" | tee verify.txt
+          grep -qx "Trusted comment: gitgate $GITHUB_REF_NAME SHA256SUMS" verify.txt
+          sha256sum -c SHA256SUMS
+          rm verify.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## " {p = index($0, "## " v) == 1; next} p' CHANGELOG.md)"
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" $pre --title "gitgate $GITHUB_REF_NAME" --notes "${notes:-gitgate $GITHUB_REF_NAME}" \
+            dist/gitgate-*.tar.gz dist/SHA256SUMS dist/SHA256SUMS.minisig

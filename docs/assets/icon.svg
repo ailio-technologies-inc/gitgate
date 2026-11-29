@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-label="gitgate">
+<rect width="96" height="96" rx="22" fill="#0e1b26"/>
+<path fill="#e8f1f4" d="M20 70V30h12v40zM64 70V30h12v40z"/>
+<path fill="#e8f1f4" d="M16 26h64v8H16z"/>
+<circle cx="48" cy="54" r="7" fill="#2fd39a"/>
+<path d="M38 54h-6M64 54h-9" stroke="#2fd39a" stroke-width="3" stroke-linecap="round"/>
+</svg>
