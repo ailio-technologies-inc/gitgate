@@ -42,6 +42,29 @@
       <div class="nav__item"><a class="nav__link" href="#how">How it works</a></div>
       <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
       <div class="nav__item"><a class="nav__link" href="https://github.com/ailio-technologies-inc/gitgate">GitHub</a></div>
+      <div class="nav__item">
+        <a class="nav__link" href="https://ailio.dev/#projects">Ailio tools <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-4">
+              <p class="t-label">For agent machines</p>
+              <a href="https://agentferry.ailio.dev"><b class="tool"><img src="https://ailio.dev/img/agentferry-icon.svg" alt="" width="20" height="20">agentferry</b><span>Your laptop's login on every agent machine</span></a>
+              <a href="https://gitgate.ailio.dev" aria-current="page"><b class="tool"><img src="https://ailio.dev/img/gitgate-icon.svg" alt="" width="20" height="20">gitgate</b><span>Push to GitHub from machines with no login</span></a>
+              <a href="https://paddock.ailio.dev"><b class="tool"><img src="https://ailio.dev/img/paddock-icon.svg" alt="" width="20" height="20">paddock</b><span>One logged-in Chrome that many agents drive</span></a>
+            </div>
+            <div class="menu-col span-4">
+              <p class="t-label">Desktop apps</p>
+              <a href="https://tailfuse.ailio.dev"><b class="tool"><img src="https://ailio.dev/img/tailfuse-icon.svg" alt="" width="20" height="20">Tailfuse</b><span>Several Tailscale tailnets online at once</span></a>
+              <a href="https://dagpeek.ailio.dev"><b class="tool"><img src="https://ailio.dev/img/dagpeek-icon.png" alt="" width="20" height="20">Dagpeek</b><span>Your Dagu server's runs in the menu bar</span></a>
+            </div>
+            <div class="menu-col span-4">
+              <p class="t-label">Ailio</p>
+              <a href="https://ailio.dev"><b class="tool">All open-source projects</b><span>ailio.dev</span></a>
+              <a href="https://github.com/ailio-technologies-inc"><b class="tool">Ailio on GitHub</b><span>ailio-technologies-inc</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
     </nav>
     <div class="nav__actions">
       <a class="btn btn--primary" href="#install">Install gitgate</a>
@@ -60,9 +83,22 @@
         <p class="hero__lead">Machines clone, fetch and push through gitgate, and it adds the one GitHub credential. No box needs a login of its own.</p>
         <div class="btn-row"><a class="btn btn--primary" href="#install">Install gitgate<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div>
       </div>
-      <div class="ly-collage span-8 start-5" role="img" aria-label="gitgate's GitHub page, a terminal where a clone goes through gitgate and a push to main is rejected, and the gitgate badge">
+      <div class="ly-collage span-8 start-5" role="img" aria-label="gitgate's audit log of pushes from each machine, a terminal where a clone goes through gitgate and a push to main is rejected, and the gitgate badge">
         <div class="ly-collage__set is-on">
-          <div class="ly-piece pc-shot pc-at-shot"><img class="shot" src="img/repo.jpg" alt=""></div>
+          <div class="ly-piece pc-shot pc-at-shot pc-audit">
+            <div class="audit__head"><span class="audit__mark"></span><b>gitgate</b><span>audit log</span><span class="audit__live">live</span></div>
+            <table class="audit">
+              <thead><tr><th>time</th><th>caller</th><th>mode</th><th>ref</th><th>outcome</th></tr></thead>
+              <tbody>
+                <tr><td>14:02:11</td><td>agent-vm</td><td><span class="mode mode--u">unmanaged</span></td><td>agent/agent-vm/fix-ci</td><td><span class="out out--accepted">accepted</span></td></tr>
+                <tr><td>14:03:40</td><td>build-box</td><td><span class="mode mode--m">managed</span></td><td>v2.4.0</td><td><span class="out out--accepted">accepted</span></td></tr>
+                <tr><td>14:05:02</td><td>agent-vm</td><td><span class="mode mode--u">unmanaged</span></td><td>main</td><td><span class="out out--refused">refused</span></td></tr>
+                <tr><td>14:06:19</td><td>laptop</td><td><span class="mode mode--m">managed</span></td><td>main</td><td><span class="out out--accepted">accepted</span></td></tr>
+                <tr><td>14:07:55</td><td>agent-vm</td><td><span class="mode mode--u">unmanaged</span></td><td>agent/agent-vm/docs</td><td><span class="out out--accepted">accepted</span></td></tr>
+                <tr><td>14:09:30</td><td>agent-vm</td><td><span class="mode mode--u">unmanaged</span></td><td>v1.9.0</td><td><span class="out out--refused">refused</span></td></tr>
+              </tbody>
+            </table>
+          </div>
           <div class="ly-piece pc-term pc-at-term">
             <div class="bar"><i></i><i></i><i></i></div>
             <span class="p">$</span> git clone https://github.com/acme/infra<br>
@@ -70,7 +106,7 @@
             <span class="p">$</span> git push origin main<br>
             <span class="hl">&nbsp;! [remote</span><span class="hl"> rejected]</span> main <span class="dim">(unmanaged: main is protected)</span>
           </div>
-          <div class="ly-piece pc-badge pc-at-badge"><svg class="mark" viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="22" fill="#0e1b26"/><path fill="#e8f1f4" d="M20 70V30h12v40zM64 70V30h12v40z"/><path fill="#e8f1f4" d="M16 26h64v8H16z"/><circle cx="48" cy="54" r="7" fill="#2fd39a"/><path d="M38 54h-6M64 54h-9" stroke="#2fd39a" stroke-width="3" stroke-linecap="round"/></svg><span>gitgate<small>v0.1.0 · MIT or Apache-2.0</small></span></div>
+          <div class="ly-piece pc-badge pc-at-badge"><svg class="mark" viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" rx="22" fill="#0e1b26"/><path d="M22 78V46a26 26 0 0 1 52 0v32" fill="none" stroke="#e8f1f4" stroke-width="8" stroke-linecap="round"/><path d="M48 34v6M48 62v16" stroke="#2fd39a" stroke-width="6" stroke-linecap="round"/><circle cx="48" cy="51" r="9.5" fill="none" stroke="#2fd39a" stroke-width="6"/></svg><span>gitgate<small>v0.1.0 · MIT or Apache-2.0</small></span></div>
         </div>
       </div>
     </div></div>
@@ -110,7 +146,11 @@
           <h2 id="page-h">Where gitgate runs</h2>
           <p>Put one static binary for Linux or macOS, or a distroless image, on your own network. Serve HTTPS with its own certificate or behind Caddy, nginx or <code>tailscale serve</code>. Git LFS works through it, and so does stock <code>gh</code>. Point it at github.com or GitHub Enterprise Server.</p>
         </div>
-        <div class="span-7 start-6"><img class="wide-shot" src="img/release.jpg" alt="The gitgate v0.1.0 release page on GitHub" loading="lazy" width="1440" height="784"></div>
+        <div class="span-7 start-6 runs">
+            <div class="runs__group"><p class="t-label">Runs on</p><ul><li><img class="ic " src="img/icons/linux-tux.svg" alt="" width="34" height="40" loading="lazy"><b>Linux</b><span>static binary</span></li><li><img class="ic ic-ink" src="img/icons/apple.svg" alt="" width="33" height="40" loading="lazy"><b>macOS</b><span>static binary</span></li><li><img class="ic " src="img/icons/docker.svg" alt="" width="40" height="29" loading="lazy"><b>Docker</b><span>distroless image</span></li></ul></div>
+            <div class="runs__group"><p class="t-label">Serves HTTPS behind</p><ul><li><img class="ic " src="img/icons/caddy.svg" alt="" width="40" height="40" loading="lazy"><b>Caddy</b><span>reverse proxy</span></li><li><img class="ic " src="img/icons/nginx.svg" alt="" width="35" height="40" loading="lazy"><b>nginx</b><span>reverse proxy</span></li><li><img class="ic ic-ink" src="img/icons/tailscale.svg" alt="" width="40" height="40" loading="lazy"><b>Tailscale</b><span>tailscale serve</span></li></ul></div>
+            <div class="runs__group"><p class="t-label">Talks to</p><ul><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>github.com</b><span>GitHub App or token</span></li><li><img class="ic ic-ink" src="img/icons/github.svg" alt="" width="40" height="39" loading="lazy"><b>GitHub Enterprise</b><span>Server</span></li></ul></div>
+          </div>
       </div>
     </div>
   </section>
