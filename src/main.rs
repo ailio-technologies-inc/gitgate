@@ -4,6 +4,24 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("--version" | "-V") => {
+            println!("gitgate {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!(
+                "gitgate {}: a git smart-HTTP gateway that adds the upstream credential.\n\n\
+                 It takes no arguments: every setting is an environment variable (a .env file in the\n\
+                 working directory is read first). See .env.example and {}.",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_HOMEPAGE"),
+            );
+            return Ok(());
+        }
+        Some(other) => anyhow::bail!("unknown argument {other}; gitgate takes none (try --help)"),
+    }
     let _ = dotenvy::dotenv();
     let cfg = Config::from_env()?;
     let filter = tracing_subscriber::EnvFilter::try_from_env("GITGATE_LOG")

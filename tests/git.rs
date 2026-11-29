@@ -425,3 +425,25 @@ async fn bench_clone_overhead() {
         println!("{name}: best of 3 {best:.2} s, {:.0} MB/s", 256.0 / best);
     }
 }
+
+#[test]
+fn the_binary_answers_version_and_help_without_starting() {
+    let bin = env!("CARGO_BIN_EXE_gitgate");
+    let out = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("gitgate {}", env!("CARGO_PKG_VERSION"))
+    );
+    let out = std::process::Command::new(bin).arg("-h").output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("https://gitgate.ailio.dev"));
+    let out = std::process::Command::new(bin)
+        .arg("serve")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
