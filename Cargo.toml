@@ -5,7 +5,11 @@ edition = "2024"
 description = "A git smart-HTTP gateway: machines push and pull through it with no GitHub login, in managed or unmanaged mode"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ailio-technologies-inc/gitgate"
-keywords = ["git", "github", "proxy", "gateway"]
+homepage = "https://gitgate.ailio.dev"
+documentation = "https://github.com/ailio-technologies-inc/gitgate/tree/main/docs"
+readme = "README.md"
+keywords = ["git", "github", "gateway", "proxy", "credentials"]
+exclude = ["site/", "docs/", ".github/", "install.sh"]
 categories = ["development-tools", "network-programming"]
 
 [dependencies]
