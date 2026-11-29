@@ -3,8 +3,12 @@
 .setup-split .btn { gap: 8px; }
 .setup-split__main { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
 .setup-split__main svg { color: var(--p-accent, #1a4be0); flex: none; }
-/* the label keeps one width whether it reads "Set up with AI" or "Prompt copied", so the row never re-wraps on a click */
-.setup-split__main > span { display: inline-block; min-width: 8.4em; text-align: left; }
+/* The hero's two actions stack, one column wide: the install button, then the split. Both halves fill the width, so a click
+   that changes the label ("Prompt copied") moves nothing. */
+.btn-row:has(> .setup-split) { display: grid; grid-template-columns: minmax(0, 360px); gap: 10px; }
+.btn-row:has(> .setup-split) > .btn { justify-content: center; }
+.setup-split { display: flex; width: 100%; }
+.setup-split__main { flex: 1; justify-content: center; min-width: 0; }
 /* one ring around whichever half has keyboard focus, outside its border (a click shows none) */
 .setup-split .btn:focus { outline: none; }
 .setup-split .btn:focus-visible { outline: 2px solid var(--p-accent, #1a4be0); outline-offset: 2px; }
@@ -19,10 +23,10 @@
 .setup-split__menu strong { font-size: 15px; font-weight: 500; }
 .setup-split__menu span { font-size: 13px; color: #4a4a4a; }
 .setup-split__menu code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; overflow-wrap: anywhere; }
-.hero__note { margin: 12px 0 0; font-size: 14px; color: #4a4a4a; min-height: 1.4em; max-width: 46ch; }
+.hero__note { margin: 12px 0 0; font-size: 14px; color: #4a4a4a; min-height: 1.4em; max-width: 360px; }
 .ai-prompt { display: block; width: 100%; height: 96px; margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid #e3e3e3; background: #fafafa; color: #111; font: 13px/1.5 var(--font-mono, ui-monospace, monospace); resize: vertical; }
 .ai-prompt[hidden] { display: none; }
 @media (max-width: 639px) {
-  .setup-split { width: 100%; } .setup-split__main { flex: 1; justify-content: center; }
+  .btn-row:has(> .setup-split) { grid-template-columns: minmax(0, 1fr); }
   .setup-split__menu { left: 0; right: 0; width: auto; }
 }
