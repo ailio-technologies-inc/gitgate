@@ -255,6 +255,55 @@ Every push, accepted or not, produces one JSON record. It goes to the log under 
 - A managed push is recorded too. Its commands are read (not checked) on the way through; one gitgate cannot read (a
   compressed or signed push) is forwarded with no per-ref detail.
 
+## Git LFS
+
+Repositories that use [Git LFS](https://git-lfs.com) clone and push through gitgate with no setting at all: git-lfs finds its
+API at `<remote>.git/info/lfs`, which on a gitgate remote is gitgate. gitgate serves the
+[batch API](https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md) (`POST .../info/lfs/objects/batch`) and the
+[locks API](https://github.com/git-lfs/git-lfs/blob/main/docs/api/locking.md) (`GET` and `POST .../info/lfs/locks`,
+`POST .../info/lfs/locks/verify`, `POST .../info/lfs/locks/<id>/unlock`), admitted exactly like git (callers, modes,
+repository allowlists, rate limits), and forwards them to `<GITGATE_UPSTREAM>/<owner>/<repo>.git/info/lfs/...` with its
+credential (Basic `x-access-token:<token>`). A download batch takes the fetch token; an upload batch and the locks API take
+the push token of the request's mode (with a GitHub App: contents write in unmanaged mode). A read-only caller
+(`GITGATE_UNMANAGED_READ_ONLY`, per caller `read_only`) may download, list and verify locks, but not upload, lock or unlock.
+
+The batch API's JSON bodies are small: gitgate reads a request (up to 1 MiB) and the upstream's answer (up to 16 MiB) whole.
+The objects themselves do not pass through gitgate unless `GITGATE_LFS_PROXY_TRANSFERS` is on: the batch response's
+`actions` (`download`, `upload`, `verify`) name GitHub's LFS storage (signed URLs on other hosts, with short-lived
+authorization headers of their own), and git-lfs transfers there directly.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_UNMANAGED_LFS_UPLOAD` | `true` | Whether unmanaged callers may upload LFS objects. When `false`, an unmanaged upload batch is answered `403` with a message git-lfs prints (`batch response: gitgate: Git LFS uploads are switched off ...`); downloads still work. |
+| `GITGATE_LFS_MAX_OBJECT_BYTES` | (no limit) | The largest object an unmanaged caller may upload, by the size its batch request declares. An object over it is answered in the batch response with that object's error (`422`), which git-lfs prints with the object id: `[<oid>] gitgate: 5000 bytes is over the 4096-byte limit on LFS objects in unmanaged mode ...`. The other objects of the batch go upstream as usual; the push fails all the same, since git-lfs refuses to push a commit whose objects are not all uploaded. |
+| `GITGATE_LFS_PROXY_TRANSFERS` | `false` | Stream the object transfers through gitgate too, for clients that can reach only gitgate (see below). |
+| `GITGATE_LFS_TRANSFER_BASE_URL` | (from the request) | With proxied transfers, the URL clients reach gitgate at, e.g. `https://gate.example`. Without it, gitgate uses the batch request's `Host`, over `https` when gitgate serves TLS itself or, with `GITGATE_TRUSTED_PROXIES` set, when the proxy says `X-Forwarded-Proto: https`. |
+
+Managed uploads are not held to either limit.
+
+**Proxied transfers.** With `GITGATE_LFS_PROXY_TRANSFERS=true`, gitgate rewrites each action's `href` to
+`<base>/lfs-transfer/<id>`, where `<id>` is 128 random bits, and keeps the original URL and headers in memory until the
+action expires (its `expires_in`, at most an hour; 15 minutes when the upstream names none). The rewritten action carries
+none of the upstream's headers: only the caller's own `Authorization`, if it sent one, so the transfer is admitted as the
+same caller. A transfer URL is good only for the caller and mode it was issued to and for its action's method (`GET`
+download, `PUT` upload, `POST` verify); an upload must carry a `Content-Length` equal to the size its batch declared, so the
+size limit holds for the bytes too. Transfers stream in both directions with no buffering, so object size does not cost
+gitgate memory. The map lives in one process: behind a load balancer, pin a client to one gitgate (or leave proxying off).
+At most 100 000 transfer URLs are kept at once; past that, a batch is answered `503` until some expire.
+
+**Audit and metrics.** Each upload batch is one audit record next to the push records, told apart by its `kind`:
+
+```json
+{"kind":"lfs_batch","time":"2026-11-29T10:04:05.123Z","request_id":"9c2e41f07a1b3d55","caller":"agent-7","ip":"10.0.3.7",
+ "mode":"unmanaged","repo":"acme/web","operation":"upload","objects":2,"bytes":5103,"refused":1,"decision":"partial",
+ "reason":"gitgate: 5000 bytes is over the 4096-byte limit on LFS objects in unmanaged mode (GITGATE_LFS_MAX_OBJECT_BYTES)",
+ "status":200,"ms":38}
+```
+
+`decision` is `forwarded`, `partial` (some objects refused, the others forwarded), `refused` (nothing went upstream) or
+`failed` (the upstream did not answer, or refused gitgate's credential). Downloads are not recorded; every batch is counted
+in `gitgate_lfs_batches_total{mode,operation,decision}`.
+
 ## TLS
 
 | Variable | Meaning |
@@ -286,7 +335,9 @@ is returned in `X-Request-Id` and appears in the log and the audit record. It ne
 
 | Path | Answers |
 | --- | --- |
-| `GET /<mode>/<owner>/<repo>.git/info/refs?service=git-upload-pack` or `git-receive-pack`, `POST .../git-upload-pack`, `POST .../git-receive-pack` | git. `<mode>/` is optional. Nothing else of GitHub is proxied. |
+| `GET /<mode>/<owner>/<repo>.git/info/refs?service=git-upload-pack` or `git-receive-pack`, `POST .../git-upload-pack`, `POST .../git-receive-pack` | git. `<mode>/` is optional. Nothing else of GitHub is proxied but Git LFS (below). |
+| `POST /<mode>/<owner>/<repo>.git/info/lfs/objects/batch`, `GET`/`POST .../info/lfs/locks`, `POST .../info/lfs/locks/verify`, `POST .../info/lfs/locks/<id>/unlock` | The Git LFS batch and locks APIs, see [Git LFS](#git-lfs). |
+| `GET`/`PUT`/`POST /lfs-transfer/<id>` | An LFS object transfer, with `GITGATE_LFS_PROXY_TRANSFERS`. Good only for the caller it was issued to. |
 | `GET /healthz` | `200 ok` while the process is up. Open to anyone who can reach the port. |
 | `GET /readyz` | `200 ready` when gitgate holds an upstream credential (for the first owner in `GITGATE_OWNERS`; with a GitHub App and no installation id, that is where the installation is looked up), else `503`. |
 | `GET /metrics` | Prometheus text, see [Metrics](#metrics). |
@@ -313,6 +364,8 @@ Counters (label values come from configuration or fixed sets, never from request
 | `gitgate_token_retries_total` | | ref advertisements asked again because a just-minted token was not honoured yet |
 | `gitgate_policy_evaluated_total` | `rule` | would-be refusals of rules in report-only mode |
 | `gitgate_rate_limited_total` | `caller` | requests refused by the caller's rate limit |
+| `gitgate_lfs_batches_total` | `mode`, `operation`, `decision` | Git LFS batch requests: `download` or `upload`; `forwarded`, `partial`, `refused` (by gitgate), `failed` |
+| `gitgate_lfs_transfers_total` | `action` | LFS transfers streamed through gitgate (`download`, `upload`, `verify`) |
 | `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
 
 ## Pointing git at it

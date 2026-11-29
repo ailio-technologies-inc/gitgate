@@ -37,6 +37,13 @@
 
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
+- **Git LFS**: the batch API (`POST .../info/lfs/objects/batch`) and the locks API are proxied with gitgate's credential and
+  admitted like git, so LFS repositories clone and push through gitgate. A download takes the fetch token, an upload and
+  the locks API the mode's push token. In unmanaged mode, `GITGATE_UNMANAGED_LFS_UPLOAD=false` refuses uploads and
+  `GITGATE_LFS_MAX_OBJECT_BYTES` refuses objects over a size, each with a message git-lfs prints. Each upload batch is an
+  audit record (`kind: "lfs_batch"`); `gitgate_lfs_batches_total{mode,operation,decision}` counts batches.
+  `GITGATE_LFS_PROXY_TRANSFERS=true` also streams the object transfers through gitgate (`/lfs-transfer/<id>`), for clients
+  that can reach only gitgate.
 
 ### Breaking
 
