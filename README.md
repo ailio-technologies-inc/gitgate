@@ -20,22 +20,22 @@ A git smart-HTTP gateway that adds the credential, in two modes: managed (full a
 </p>
 
 Machines on a private network point git at gitgate instead of at GitHub. gitgate adds one upstream credential (a personal
-access token or a GitHub App) and streams git to GitHub in both directions, so there is nothing to sign in on each box,
-nothing on it to leak, and one place to rotate. Existing clones, submodules and `git@github.com:` remotes keep working through
+access token or a GitHub App) and streams git to GitHub in both directions. No box holds a GitHub login, and you rotate
+the credential in one place. Existing clones, submodules and `git@github.com:` remotes keep working through
 a `url.<base>.insteadOf` rewrite.
 
 Every request runs in one of two modes, chosen by the URL:
 
 | Mode | URL | May do |
 | --- | --- | --- |
-| **managed** | `https://gate.example/managed/<owner>/<repo>.git` | everything the credential may: any branch, tags, deletes |
-| **unmanaged** | `https://gate.example/unmanaged/<owner>/<repo>.git` | fetch, and push ordinary branches only |
+| managed | `https://gate.example/managed/<owner>/<repo>.git` | everything the credential may: any branch, tags, deletes |
+| unmanaged | `https://gate.example/unmanaged/<owner>/<repo>.git` | fetch, and push ordinary branches only |
 
 Unmanaged is for agents and automation (a software factory, CI-like jobs): an unmanaged push may not touch the default
 branch, `main`, `master`, `production`, `release/*` or `releases/*`, may not push tags (no releases), may not delete
 branches, and may not write anything outside `refs/heads/`. Optionally it may write only an agent namespace such as
-`agent/{caller}/*`, only branches its caller created, and only allowlisted repositories. gitgate reads the push's commands **before a byte goes upstream** and refuses the whole push
-with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unmanaged unless set).
+`agent/{caller}/*`, only branches its caller created, and only allowlisted repositories. gitgate reads the push's commands
+before sending anything upstream and refuses the whole push with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unmanaged unless set).
 
 <p align="center">
   <img src="docs/assets/term-agent.svg" width="640" alt="On an agent VM in unmanaged mode: git push origin fix-dns creates the branch; git push origin HEAD:main is rejected with 'unmanaged: main is protected'; git push origin v1.0 is rejected with 'unmanaged: no tags (a tag cuts a release)'.">
@@ -44,23 +44,25 @@ with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unm
 
 ## Why
 
-- **One credential, many machines.** Nothing to log in on each box, nothing to leak from it, rotated in one place.
-- **A hard line for automation** that branch protection alone does not draw: agents push branches, people merge. The refusal
-  happens at the gate, in git's own `remote rejected` report, so tools and people see why.
-- **Every push attributed.** Give each agent its own name and secret in a callers file: logs, metrics and a JSON audit record
-  per push say who pushed what, and what GitHub actually did with each ref (GitHub answers `200` to a push it rejects ref by
-  ref; gitgate reads the report as it streams by).
-- **Agents open their own pull requests.** With `GITGATE_API_LEG=true`, stock `gh` works through gitgate (`GH_HOST`,
-  `GH_ENTERPRISE_TOKEN`): unmanaged callers may open **draft** pull requests from branches they may push, comment, and read
-  checks, with a token pinned to the repository that cannot write code. See [the API leg](docs/configuration.md#the-github-api-leg).
-- **Fast.** Async Rust (tokio, hyper). Bodies stream in both directions with no buffering, except an unmanaged push's command
-  section (a few hundred bytes), and the opt-in [pack content policy](docs/configuration.md#pack-content-policy), which
-  spools an unmanaged push to disk to check it. Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
-  In the repository's own clone benchmark (see [Benchmark](#benchmark)) cloning through gitgate took the same time as
+- Branch protection alone does not stop automation from pushing to `main` or cutting a release. With unmanaged mode,
+  agents push branches and people merge. The refusal happens at the gate, in git's own `remote rejected` report, so tools
+  and people see why.
+- Every push is attributed. Give each agent its own name and secret in a callers file, and logs, metrics and a JSON audit
+  record per push say who pushed what and what GitHub did with each ref. (GitHub answers `200` to a push it rejects ref by
+  ref; gitgate reads the report as it streams by.)
+- Agents can open their own pull requests. With `GITGATE_API_LEG=true`, stock `gh` works through gitgate (`GH_HOST`,
+  `GH_ENTERPRISE_TOKEN`): unmanaged callers may open draft pull requests from branches they may push, comment, and read
+  checks, with a token pinned to the repository that cannot write code. See
+  [the API leg](docs/configuration.md#the-github-api-leg).
+- It is async Rust (tokio, hyper). Bodies stream in both directions with no buffering, except an unmanaged push's command
+  section (a few hundred bytes) and the opt-in [pack content policy](docs/configuration.md#pack-content-policy), which
+  spools an unmanaged push to disk to check it. Upstream connections are pooled and keep-alive, and use HTTP/2 when the
+  upstream offers it. In the repository's own [benchmark](#benchmark), cloning through gitgate took the same time as
   cloning straight from the upstream.
-- **Operable.** `SIGHUP` reloads callers and policy (a kill switch for agent pushes: `GITGATE_UNMANAGED_READ_ONLY=true`),
-  one JSON audit record per push, labelled Prometheus metrics.
-- **Small.** One static binary, or a distroless image with no shell and a non-root user. Every setting is an environment
+- `SIGHUP` reloads callers and policy, so `GITGATE_UNMANAGED_READ_ONLY=true` can switch off every unmanaged push (fetches
+  still work) without a restart. Each push writes one
+  JSON audit record, and Prometheus metrics are labelled.
+- It ships as one static binary, or a distroless image with no shell and a non-root user. Every setting is an environment
   variable.
 
 ## Install
@@ -75,7 +77,7 @@ docker build -t gitgate https://github.com/ailio-technologies-inc/gitgate.git &&
 
 The script picks the release build for the machine (Linux x86_64 or aarch64, static musl; macOS Apple silicon or Intel),
 checks its SHA-256 against the release's `SHA256SUMS` and, if `minisign` is installed, `SHA256SUMS`'s signature, and installs
-`~/.local/bin/gitgate`. `GITGATE_VERSION=0.1.0` pins a version, `GITGATE_INSTALL_DIR` changes the directory. Details in
+`~/.local/bin/gitgate`. `GITGATE_VERSION=0.1.0` pins a version, `GITGATE_INSTALL_DIR` changes the directory. See
 [docs/releases.md](docs/releases.md).
 
 ## Quick start
@@ -113,7 +115,7 @@ address, put the secret in the URL as the password: `https://git:<secret>@gate.e
 ## Configure
 
 Everything is an environment variable (a `.env` file is read first); [`.env.example`](.env.example) lists them all with
-their defaults and [docs/configuration.md](docs/configuration.md) explains each. The essentials:
+their defaults and [docs/configuration.md](docs/configuration.md) explains each. The main ones:
 
 | Variable | Meaning |
 | --- | --- |
@@ -140,25 +142,24 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 
 ## How it works
 
-- **Routing.** `GET .../info/refs?service=git-upload-pack|git-receive-pack` and `POST .../git-upload-pack|git-receive-pack`
-  are the git requests served, and Git LFS's batch and locks APIs under `.../info/lfs/`. The owner must be in
-  `GITGATE_OWNERS` when that is set. With the API leg on, `/api/v3/...` and `/api/graphql` are served too, under their own
-  allowlist. No web pages are proxied.
-- **Admission.** A caller is identified by its secret (a Basic password or Bearer token, matched against SHA-256 hashes) or its
+- gitgate serves the git smart-HTTP requests and Git LFS's batch and locks APIs (see [Endpoints](#endpoints)). The owner
+  must be in `GITGATE_OWNERS` when that is set. With the API leg on, `/api/v3/...` and `/api/graphql` are served too, under
+  their own allowlist.
+- A caller is identified by its secret (a Basic password or Bearer token, matched against SHA-256 hashes) or its
   address (or, behind a trusted proxy, its `X-Forwarded-For` hop): a named caller from `GITGATE_CALLERS_FILE`, or the mode-wide
   `managed`/`unmanaged` settings. An unknown caller gets `401` and git's prompt for a password; a known one outside its modes
   gets `403`.
-- **Outcome.** A push's response streams back untouched while gitgate reads git's report-status from a copy (plain or
+- A push's response streams back untouched while gitgate reads git's report-status from a copy (plain or
   side-band), so the log, `/metrics` and the audit record carry each ref's real `ok`/`ng`.
-- **Policy.** In unmanaged mode, gitgate reads a push's pkt-line commands (`<old> <new> <ref>`, up to the flush packet)
+- In unmanaged mode, gitgate reads a push's pkt-line commands (`<old> <new> <ref>`, up to the flush packet)
   before sending anything upstream, asks the upstream for the repository's default branch (cached for 10 minutes), and
   either refuses the whole push with a `report-status` git prints per ref, or streams the bytes it read followed by the rest
   of the body.
-- **Credential.** The upstream sees a Basic `x-access-token:<token>`. With a GitHub App, gitgate signs a short-lived JWT, finds
+- The upstream sees a Basic `x-access-token:<token>`. With a GitHub App, gitgate signs a short-lived JWT, finds
   the owner's installation, mints an installation token for the one repository and purpose at hand (a fetch gets contents
   read; an unmanaged push contents write and never `workflows`, so GitHub itself refuses changes to `.github/workflows/`) and
   renews it with ten minutes left. A token file is re-read every minute, so it can be rotated in place.
-- **Upstream user agent.** git's own (`git/<version>`) is passed through; anything else gets `GITGATE_USER_AGENT`.
+- git's own user agent (`git/<version>`) is passed upstream; anything else gets `GITGATE_USER_AGENT`.
 
 <p align="center">
   <img src="docs/assets/term-gate.svg" width="560" alt="curl against managed mode without the secret gets 401 Unauthorized with 'gitgate: managed mode is not open to this caller'; the /metrics endpoint then shows request, push, refused push and refused caller counters.">
@@ -177,8 +178,8 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 ## Limits
 
 - What a push may do upstream is still the credential's: a token without `workflow` scope cannot push `.github/workflows/`,
-  and GitHub's branch protection applies to gitgate's credential like anyone's. Unmanaged mode is a second lock, not a
-  replacement for the first.
+  and GitHub's branch protection applies to gitgate's credential like anyone's. Unmanaged mode adds its checks on top of
+  those.
 - Signed (`push-cert`) and compressed pushes are refused in unmanaged mode: gitgate would not read them. Shallow pushes are
   fine.
 - Force pushes are not refused (that needs the pack); use a GitHub ruleset on the agent namespace.
@@ -200,9 +201,8 @@ gitgate: best of 3 6.90 s, 37 MB/s
 cached : best of 3 6.35 s, 40 MB/s
 ```
 
-`cached` is a gitgate with the [fetch cache](docs/configuration.md#fetch-cache) on, after the first clone filled the mirror.
-
-Your numbers will differ; the point is that streaming through gitgate adds no measurable time to the clone.
+`cached` ran after the first clone filled the [fetch cache](docs/configuration.md#fetch-cache)'s mirror. Your numbers
+will differ; in this run gitgate added no measurable time to the clone.
 
 ## Develop
 

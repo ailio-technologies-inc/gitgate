@@ -20,7 +20,7 @@ messages change, re-capture them rather than editing the text.
 
 Light and dark follow the system; the header button overrides and remembers the choice (`localStorage`, optional). Motion
 (a hero entrance, the terminal replay, cards dealt on scroll) is off with `prefers-reduced-motion`, and without JavaScript
-everything is simply there.
+everything shows at once.
 
 ## Setting it up (once, by the owner)
 

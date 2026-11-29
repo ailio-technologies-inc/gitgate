@@ -1,6 +1,6 @@
 # Security
 
-gitgate holds a credential that can write to your repositories, so reports about it are taken seriously.
+gitgate holds a credential that can write to your repositories.
 
 ## Reporting a vulnerability
 
@@ -14,7 +14,8 @@ a fix or a plan, as soon as we can manage; please give us a reasonable time to s
   `GITGATE_*_FROM` or without the secret).
 - An unmanaged push that gets past the policy: a protected branch, a tag, a ref outside `refs/heads/`.
 - gitgate leaking its upstream credential: in a response, a log line, a metric or an error.
-- Request smuggling or path tricks that reach anything but the two git smart-HTTP services.
+- Request smuggling or path tricks that reach anything gitgate does not serve (see Endpoints in
+  [docs/configuration.md](docs/configuration.md#endpoints)).
 
 ## What is not
 
