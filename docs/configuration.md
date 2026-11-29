@@ -446,11 +446,12 @@ files again and apply the new settings to every request that arrives from then o
 settings they started with. A configuration that does not load (a bad callers file, say) is refused with a log line and the
 running one stays. Revoking a caller, adding one, switching unmanaged pushes off (`GITGATE_UNMANAGED_READ_ONLY`), changing
 allowlists, policy, rate limits or the API leg all take effect without a restart. The token cache, the metrics, the
-rate-limit buckets, the ownership ledger and the audit queues carry over.
+rate-limit buckets, the ownership ledger, the fetch cache and the audit queues carry over.
 
 These take a restart (a reload keeps the old value and logs a warning): `GITGATE_LISTEN`, the upstream credential settings
 (`GITGATE_TOKEN`, `GITGATE_APP_*`), `GITGATE_UPSTREAM`, `GITGATE_API`,
-`GITGATE_STATE_DIR`, `GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, the pack content policy settings, the TLS file paths (their contents do reload) and the audit sinks.
+`GITGATE_STATE_DIR`, `GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, `GITGATE_CACHE_DIR`, `GITGATE_CACHE_MAX_BYTES`, the pack content policy settings, the TLS file paths
+(their contents do reload) and the audit sinks.
 A token file (`GITGATE_TOKEN_FILE`) is re-read every minute regardless.
 
 The environment wins over `.env`, as at start: a variable set in gitgate's environment is not changed by editing `.env`.
@@ -516,6 +517,49 @@ and on `SIGHUP`, so a renewed certificate is used without a restart; a pair that
 leaves the previous one in service and is logged. A key that does not belong to the certificate stops gitgate at start.
 Clients need to trust the certificate as usual: `git -c http.sslCAInfo=ca.pem`, or the system store.
 
+## Fetch cache
+
+Off unless `GITGATE_CACHE_DIR` is set. With it, gitgate keeps a bare mirror of each repository fetched through it and serves
+clones and fetches from that mirror, so a fleet cloning the same repository does not pull it from GitHub every time. Every
+request is still authorized and its refs learned upstream; only the pack is local.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_CACHE_DIR` | unset (off) | Where the mirrors live: `<dir>/<owner>/<repo>.git`, lowercased. Created if missing. |
+| `GITGATE_CACHE_MAX_BYTES` | unset (no limit) | After a mirror is updated, the least recently used mirrors are removed until the cache is no larger than this. A mirror in use or being updated is skipped. |
+
+How a fetch goes:
+
+- Ref discovery (`GET .../info/refs`) goes upstream as always: it is what authorizes the caller's request with GitHub and
+  gives the caller fresh refs. A protocol v2 `command=ls-refs` POST goes upstream too.
+- A `git-upload-pack` POST that fetches (protocol v0/v1, or v2 `command=fetch`) is read whole (up to 8 MiB; gzipped bodies,
+  which git sends for long negotiations, are inflated). gitgate then asks the upstream, with its own fetch token, for the
+  repository's branches and tags (one small v2 `ls-refs`), and checks that every object the caller wants is one of those
+  tips (or a tag's target) and every `want-ref` one of those refs. A want the upstream did not just advertise (a deleted
+  branch, a pull request ref, a commit asked for by id) goes upstream instead.
+- If the mirror's branches and tags differ from what the upstream advertised, gitgate updates it first (`git fetch --prune`
+  of `refs/heads/*` and `refs/tags/*`, with the same token). One update runs at a time per repository; requests that arrive
+  meanwhile wait for it and are then served from the mirror. The first fetch of a repository creates the mirror.
+- The fetch is then answered by `git upload-pack --stateless-rpc` on the mirror, streamed to the caller as git writes it,
+  with the caller's `Git-Protocol` (so protocol v2, shallow and `--filter` fetches work).
+- Anything that goes wrong (no `git`, a directory that cannot be written, a failed update, a full disk, an upstream answer
+  gitgate cannot read) sends the request upstream exactly as without a cache. The first such fallback is logged at `warn`,
+  later ones at `debug`; all are counted.
+
+The token reaches git only through its environment (`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`), never a
+command line, a URL, a log or the mirror's config. git runs without the system and global git config (no `insteadOf`
+rewrites or credential helpers of the host apply). The cache serves every mode and caller from one mirror per repository;
+that is safe because a fetch is the same whatever the mode, and only tips the upstream just advertised to gitgate for that
+repository are served. Mirrors are ordinary bare repositories: git's own automatic maintenance packs them, and deleting
+the directory while gitgate is stopped is always safe.
+
+**The cache needs `git` on `PATH`** (2.29 or newer). The default image is distroless and has none, so with the default image
+every fetch falls back to the upstream; build the `cache` target instead (`docker build --target cache -t gitgate .`),
+which adds git to a Debian slim image, and mount a volume at the cache directory.
+
+Limits: the mirror holds only branches and tags (a fetch of `refs/pull/*` or of a commit by id goes upstream); each
+upload-pack POST costs one small upstream `ls-refs`; and SHA-256 repositories are not mirrored.
+
 ## Tuning and logs
 
 | Variable | Default | Meaning |
@@ -577,6 +621,10 @@ Counters, histograms (buckets from 5 ms to 300 s) and one gauge (label values co
 | `gitgate_content_checks_total` | `result` | pack content checks: `passed`, `refused`, `evaluated` (report-only), `too_large`, `unsupported`, `failed` (could not check) |
 | `gitgate_content_check_milliseconds_total` | | time spent in content checks (spooling, mirror fetch, checks); divided by the checks, the mean |
 | `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
+| `gitgate_cache_requests_total` | `result` | fetches the [fetch cache](#fetch-cache) saw: `hit` (mirror current), `updated` (mirror updated, then served), `fallback` (served upstream) |
+| `gitgate_cache_updates_total` | `result` | mirror updates (`git fetch` from the upstream): `ok`, `failed` |
+| `gitgate_cache_update_milliseconds_total` | | time spent in mirror updates |
+| `gitgate_cache_evictions_total` | | mirrors removed to stay under `GITGATE_CACHE_MAX_BYTES` |
 
 ## Pointing git at it
 

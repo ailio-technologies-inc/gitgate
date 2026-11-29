@@ -135,6 +135,7 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE` | serve HTTPS itself (PEM; reloaded when the files change) |
 | `GITGATE_UNMANAGED_LFS_UPLOAD`, `GITGATE_LFS_MAX_OBJECT_BYTES` | whether unmanaged callers may upload Git LFS objects, and how large |
 | `GITGATE_LFS_PROXY_TRANSFERS` | stream LFS objects through gitgate, for clients that can reach nothing else |
+| `GITGATE_CACHE_DIR`, `GITGATE_CACHE_MAX_BYTES` | a fetch cache: clones served from a local mirror, refs still checked upstream (needs `git`) |
 
 ## How it works
 
@@ -188,13 +189,17 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 ## Benchmark
 
 `cargo test --release --test git bench -- --ignored --nocapture` seeds a 256 MB incompressible repository in a local
-`git http-backend`, then clones it three times straight from that upstream and three times through gitgate, and prints the
-best of each. One run on an arm64 Linux VM (loopback, so it measures gitgate's overhead and not a network):
+`git http-backend`, then clones it three times straight from that upstream, three times through gitgate and three times
+through a gitgate with the fetch cache on, and prints the best of each. One run on an arm64 Linux VM (loopback, so it
+measures gitgate's overhead and not a network):
 
 ```
 direct : best of 3 6.92 s, 37 MB/s
 gitgate: best of 3 6.90 s, 37 MB/s
+cached : best of 3 6.35 s, 40 MB/s
 ```
+
+`cached` is a gitgate with the [fetch cache](docs/configuration.md#fetch-cache) on, after the first clone filled the mirror.
 
 Your numbers will differ; the point is that streaming through gitgate adds no measurable time to the clone.
 

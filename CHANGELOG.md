@@ -45,6 +45,13 @@
   caller, switch unmanaged pushes off, change policy) without a restart; caches, metrics, buckets and the ledger carry over.
 - **Richer metrics**: request and upstream latency histograms by mode and service, bytes up and down, upstream status
   classes, token mints and failures, default-branch cache hits, and GitHub's remaining rate limit as a gauge.
+- **Fetch cache** (`GITGATE_CACHE_DIR`, `GITGATE_CACHE_MAX_BYTES`): a bare mirror per repository serves clones and fetches
+  (protocol v0/v1 and v2, shallow, gzipped requests) through a local `git upload-pack`. Ref discovery and `ls-refs` still go
+  upstream; before each fetch gitgate asks the upstream for the branches and tags, updates the mirror when they differ (one
+  `git fetch --prune` at a time per repository), and serves only wants the upstream just advertised. Anything else, and any
+  failure, goes upstream as before. Least recently used mirrors are evicted over the size limit. Needs `git` on `PATH`
+  (a new `cache` Dockerfile target has it; the default image is unchanged). New counters `gitgate_cache_requests_total`,
+  `gitgate_cache_updates_total`, `gitgate_cache_update_milliseconds_total`, `gitgate_cache_evictions_total`.
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
 - **Git LFS**: the batch API (`POST .../info/lfs/objects/batch`) and the locks API are proxied with gitgate's credential and

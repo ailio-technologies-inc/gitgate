@@ -195,6 +195,10 @@ pub struct Config {
     pub lfs: Lfs,
     /// The pack content policy for unmanaged pushes (`GITGATE_CONTENT_POLICY`); None streams pushes unread.
     pub content: Option<crate::content::ContentPolicy>,
+    /// The fetch cache's directory (a bare mirror per repository); none: no cache.
+    pub cache_dir: Option<PathBuf>,
+    /// The most the fetch cache may hold before the least recently used mirrors are removed; none: no limit.
+    pub cache_max_bytes: Option<u64>,
 }
 
 /// Git LFS: what an unmanaged caller may upload, and whether object transfers go through gitgate.
@@ -256,6 +260,8 @@ impl Default for Config {
             audit: Sinks::default(),
             lfs: Lfs::default(),
             content: None,
+            cache_dir: None,
+            cache_max_bytes: None,
         }
     }
 }
@@ -559,6 +565,11 @@ impl Config {
                 },
             },
             content,
+            cache_dir: var("GITGATE_CACHE_DIR").map(PathBuf::from),
+            cache_max_bytes: match var("GITGATE_CACHE_MAX_BYTES") {
+                Some(_) => Some(num("GITGATE_CACHE_MAX_BYTES", 0)?),
+                None => None,
+            },
         })
     }
 }

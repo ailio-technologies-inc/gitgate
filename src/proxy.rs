@@ -207,6 +207,8 @@ pub struct State {
     pub ledger: Option<Ledger>,
     /// The GitHub API leg's state.
     pub ghapi: Arc<crate::ghapi::Leg>,
+    /// The fetch cache, when `GITGATE_CACHE_DIR` is set.
+    pub cache: Option<Arc<crate::cache::Cache>>,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
     /// The pack content policy, when `GITGATE_CONTENT_POLICY` is on.
@@ -313,6 +315,22 @@ impl State {
                 "gitgate_token_retries_total",
                 "Ref advertisements asked again because a just-minted token was not honoured yet.",
             ),
+            (
+                "gitgate_cache_requests_total",
+                "Fetches the fetch cache saw: hit (mirror current), updated (mirror updated first), fallback (served upstream).",
+            ),
+            (
+                "gitgate_cache_updates_total",
+                "Fetch cache mirror updates (git fetch from the upstream), by result: ok, failed.",
+            ),
+            (
+                "gitgate_cache_update_milliseconds_total",
+                "Time spent updating fetch cache mirrors, in milliseconds.",
+            ),
+            (
+                "gitgate_cache_evictions_total",
+                "Fetch cache mirrors removed to stay under GITGATE_CACHE_MAX_BYTES.",
+            ),
         ] {
             metrics.help(name, help);
         }
@@ -332,6 +350,10 @@ impl State {
             metrics.add(name, &[], 0);
         }
         let lfs = crate::lfs::Lfs::new(&metrics);
+        let cache = cfg
+            .cache_dir
+            .clone()
+            .map(|d| Arc::new(crate::cache::Cache::new(d, cfg.cache_max_bytes)));
         Ok(State {
             cfg,
             client,
@@ -342,6 +364,7 @@ impl State {
             limiter: Arc::new(Limiter::default()),
             ledger,
             ghapi: Arc::new(crate::ghapi::Leg::default()),
+            cache,
             tls,
             content: content.map(Arc::new),
             lfs: Arc::new(lfs),
@@ -380,6 +403,10 @@ impl State {
             "GITGATE_API / GITGATE_UPSTREAM",
             cfg.api != old.api || cfg.upstream != old.upstream,
         );
+        keep(
+            "GITGATE_CACHE_DIR / GITGATE_CACHE_MAX_BYTES",
+            cfg.cache_dir != old.cache_dir || cfg.cache_max_bytes != old.cache_max_bytes,
+        );
         cfg.listen = old.listen;
         cfg.credential = old.credential.clone();
         cfg.state_dir = old.state_dir.clone();
@@ -393,6 +420,8 @@ impl State {
             format!("{:?}", cfg.content) != format!("{:?}", old.content),
         );
         cfg.content = old.content.clone();
+        cfg.cache_dir = old.cache_dir.clone();
+        cfg.cache_max_bytes = old.cache_max_bytes;
         let api = Api {
             base: cfg.api.clone(),
             user_agent: cfg.user_agent.clone(),
@@ -409,6 +438,7 @@ impl State {
             limiter: self.limiter.clone(),
             ledger: self.ledger.clone(),
             ghapi: self.ghapi.clone(),
+            cache: self.cache.clone(),
             lfs: self.lfs.clone(),
             content: self.content.clone(),
             tls: self.tls.clone(),
@@ -475,7 +505,7 @@ const PASS_DOWN: [&str; 6] = [
     "pragma",
 ];
 
-fn is_git_ua(ua: &str) -> bool {
+pub(crate) fn is_git_ua(ua: &str) -> bool {
     ua.strip_prefix("git/").is_some_and(|v| {
         v.starts_with(|c: char| c.is_ascii_digit())
             && v.bytes()
@@ -984,6 +1014,18 @@ async fn serve(
 
     // A push: its commands are read before a byte goes upstream (unmanaged: and checked).
     let mut head: Option<Bytes> = None;
+    // The fetch cache serves a fetch from its mirror, or hands back what it read of the body to go upstream as usual.
+    if let Some(cache) = &state.cache
+        && r.path == "git-upload-pack"
+    {
+        match cache
+            .serve(&state, &r, &token.value, &parts, &mut body, rid)
+            .await
+        {
+            Ok(res) => return res,
+            Err(read) => head = Some(read),
+        }
+    }
     let mut spooled: Option<(crate::content::Prefix, u64)> = None;
     let mut push: Option<Push> = None;
     if r.push {
