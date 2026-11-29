@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gitgate: a git gateway that adds the GitHub credential, so machines need no login</title>
+<meta name="description" content="gitgate is an open-source git smart-HTTP gateway for GitHub. Machines on a private network clone, fetch and push with no login of their own; managed mode allows everything the credential may, unmanaged mode allows branches only.">
+<link rel="canonical" href="https://gitgate.ailio.dev/">
+<meta name="robots" content="index, follow">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="gitgate">
+<meta property="og:title" content="gitgate: push to GitHub from machines that never log in">
+<meta property="og:description" content="A git smart-HTTP gateway that adds the upstream credential. Managed mode for full access, unmanaged mode for agents: branches only, no tags, no main.">
+<meta property="og:url" content="https://gitgate.ailio.dev/">
+<meta property="og:image" content="https://gitgate.ailio.dev/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="gitgate: machines, one gate, GitHub. Managed and unmanaged modes.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="gitgate: push to GitHub from machines that never log in">
+<meta name="twitter:description" content="A git smart-HTTP gateway that adds the upstream credential, in managed and unmanaged modes.">
+<meta name="twitter:image" content="https://gitgate.ailio.dev/share.png">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="assets/theme.js"></script>
+<link rel="stylesheet" href="assets/site.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"gitgate","url":"https://gitgate.ailio.dev/","description":"A git smart-HTTP gateway that adds an upstream credential (a GitHub App or a personal access token), so machines on a private network clone, fetch and push without logins of their own, in managed or unmanaged mode.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS","license":"https://opensource.org/licenses/MIT","codeRepository":"https://github.com/ailio-technologies-inc/gitgate","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="assets/icon.svg" alt="" width="30" height="30">gitgate</a>
+    <nav aria-label="Primary">
+      <a class="hide-s" href="#modes">Modes</a>
+      <a class="hide-s" href="#how">How it works</a>
+      <a class="hide-s" href="#install">Install</a>
+      <a class="hide-s" href="#faq">FAQ</a>
+      <a href="https://github.com/ailio-technologies-inc/gitgate">GitHub</a>
+      <button class="theme" type="button" aria-label="Switch between light and dark theme">
+        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-h">
+    <div class="wrap">
+      <div>
+        <p class="eyebrow enter">Open source · MIT or Apache-2.0</p>
+        <h1 id="hero-h" class="enter d1">Push to GitHub from machines that never log in.</h1>
+        <p class="lede enter d2">gitgate is a git gateway for your private network. It adds one credential, a GitHub App or a personal access token, and streams git to GitHub, so no box needs a login of its own.</p>
+        <div class="cta enter d3">
+          <a class="btn" href="#install">Install gitgate</a>
+          <a class="btn alt" href="https://github.com/ailio-technologies-inc/gitgate">View on GitHub</a>
+        </div>
+        <p class="fine enter d3">Written in Rust. One static binary or a distroless image. Linux and macOS.</p>
+      </div>
+      <div class="enter d2">
+        <div class="term" data-play role="img" aria-label="Terminal: on an agent VM in unmanaged mode, git push origin fix-dns creates the branch; git push origin HEAD:main is rejected with 'unmanaged: main is protected'; git push origin v1.0 is rejected with 'unmanaged: no tags (a tag cuts a release)'.">
+          <div class="term-bar"><i></i><i></i><i></i><b>an agent VM: unmanaged</b></div>
+<pre aria-hidden="true"><span class="l"><span class="p">$ </span><span class="c">git push origin fix-dns</span></span><span class="l">To http://127.0.0.1:8080/acme/infra.git</span><span class="l o"> * [new branch]      fix-dns -&gt; fix-dns</span><span class="l"></span><span class="l"><span class="p">$ </span><span class="c">git push origin HEAD:main</span></span><span class="l w">remote: gitgate: push refused (unmanaged mode; push a branch of your own)</span><span class="l">To http://127.0.0.1:8080/acme/infra.git</span><span class="l b"> ! [remote rejected] HEAD -&gt; main (unmanaged: main is protected)</span><span class="l d">error: failed to push some refs to 'http://127.0.0.1:8080/acme/infra.git'</span><span class="l"></span><span class="l"><span class="p">$ </span><span class="c">git push origin v1.0</span></span><span class="l w">remote: gitgate: push refused (unmanaged mode; push a branch of your own)</span><span class="l">To http://127.0.0.1:8080/acme/infra.git</span><span class="l b"> ! [remote rejected] v1.0 -&gt; v1.0 (unmanaged: no tags (a tag cuts a release))</span><span class="l d">error: failed to push some refs to 'http://127.0.0.1:8080/acme/infra.git'</span></pre>
+        </div>
+        <p class="note">Real output from gitgate in front of a local git server. A branch goes through; <code>main</code> and a tag are refused at the gate.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="modes" aria-labelledby="modes-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="eyebrow">Two modes</p>
+        <h2 id="modes-h">The URL decides what a machine may do.</h2>
+        <p>Point people and trusted machines at managed. Point agents and automation at unmanaged. A URL that names no mode gets <code>GITGATE_DEFAULT_MODE</code>, which is unmanaged unless you set it.</p>
+      </div>
+      <div class="lanes">
+        <article class="lane managed deal">
+          <h3>Managed</h3>
+          <div class="url">https://gate.example/managed/&lt;owner&gt;/&lt;repo&gt;.git</div>
+          <ul>
+            <li>Everything the credential may do</li>
+            <li>Any branch, including the default branch</li>
+            <li>Tags and releases</li>
+            <li>Deleting branches and tags</li>
+          </ul>
+          <p class="for">For people, and for machines you trust with the credential's full reach.</p>
+        </article>
+        <article class="lane unmanaged deal">
+          <h3>Unmanaged</h3>
+          <div class="url">https://gate.example/unmanaged/&lt;owner&gt;/&lt;repo&gt;.git</div>
+          <ul>
+            <li>Fetch and clone</li>
+            <li>Push ordinary branches</li>
+            <li class="no">The default branch, <code>main</code>, <code>master</code>, <code>production</code>, <code>release/*</code>, <code>releases/*</code></li>
+            <li class="no">Tags, so no releases</li>
+            <li class="no">Anything outside <code>refs/heads/</code></li>
+          </ul>
+          <p class="for">For agents and CI-like jobs: they push branches, people merge.</p>
+        </article>
+      </div>
+
+      <div class="refuse">
+        <div>
+          <h3>A refused push is refused whole, before a byte goes to GitHub.</h3>
+          <ul class="rules" style="margin-top:20px">
+            <li><b>Protected branch</b><span>The default branch, or a match for <code>GITGATE_PROTECTED_BRANCHES</code>: <code>unmanaged: main is protected</code></span></li>
+            <li><b>Tag</b><span><code>unmanaged: no tags (a tag cuts a release)</code>, unless you allow tags</span></li>
+            <li><b>Other refs</b><span><code>unmanaged: branches under refs/heads/ only</code></span></li>
+            <li><b>Unreadable pushes</b><span>Signed, shallow and compressed pushes are refused, because gitgate would not read them</span></li>
+          </ul>
+          <p class="note">gitgate answers with git's own per-ref report, so <code>git push</code> prints the reason. Branch deletes are allowed by default and can be turned off.</p>
+        </div>
+        <div class="term" role="img" aria-label="Terminal: curl against managed mode without the secret gets HTTP 401 Unauthorized, 'gitgate: managed mode is not open to this caller'; the /metrics endpoint lists request, push, refused push and refused caller counters.">
+          <div class="term-bar"><i></i><i></i><i></i><b>the gate: a caller it does not admit, and its counters</b></div>
+<pre aria-hidden="true"><span class="l"><span class="p">$ </span><span class="c">curl -si 127.0.0.1:8080/managed/acme/infra.git/info/refs?service=git-upload-pack</span></span><span class="l b">HTTP/1.1 401 Unauthorized</span><span class="l d">content-type: text/plain; charset=utf-8</span><span class="l d">www-authenticate: Basic realm="gitgate"</span><span class="l"></span><span class="l">gitgate: managed mode is not open to this caller</span><span class="l"></span><span class="l"><span class="p">$ </span><span class="c">curl -s 127.0.0.1:8080/metrics</span></span><span class="l">gitgate_requests_total{mode="managed"} 2</span><span class="l">gitgate_pushes_total{mode="managed"} 1</span><span class="l">gitgate_requests_total{mode="unmanaged"} 9</span><span class="l">gitgate_pushes_total{mode="unmanaged"} 3</span><span class="l o">gitgate_refused_pushes_total 2</span><span class="l o">gitgate_refused_callers_total 2</span><span class="l">gitgate_upstream_errors_total 0</span></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" aria-labelledby="how-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="eyebrow">How it works</p>
+        <h2 id="how-h">Machines, one gate, GitHub.</h2>
+        <p>Git talks to gitgate over HTTP, as it would to GitHub. gitgate holds the credential and checks the push.</p>
+      </div>
+      <ol class="steps">
+        <li class="deal"><h3>Route</h3><p>Only git's smart-HTTP requests are served: <code>info/refs</code>, <code>git-upload-pack</code>, <code>git-receive-pack</code>. No API, no LFS, no web pages.</p></li>
+        <li class="deal"><h3>Admit</h3><p>A caller is admitted to a mode by its address or by that mode's secret. With nothing configured, nobody is admitted.</p></li>
+        <li class="deal"><h3>Check</h3><p>In unmanaged mode the push's commands are read first and checked against the policy.</p></li>
+        <li class="deal"><h3>Stream</h3><p>gitgate adds the credential and streams git to GitHub in both directions, with no buffering and pooled connections upstream.</p></li>
+      </ol>
+      <figure class="diagram" style="margin-inline:0">
+        <img class="pic-light" src="assets/hero-light.svg" width="920" height="460" alt="Three machines with no GitHub login (an agent VM, a build box, a laptop) talk to gitgate. gitgate holds the token or GitHub App credential. Managed mode passes any branch, tags and deletes to GitHub; unmanaged mode passes fetches and ordinary branches and refuses main, tags and release branches.">
+        <img class="pic-dark" src="assets/hero-dark.svg" width="920" height="460" alt="" aria-hidden="true">
+      </figure>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="why-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="eyebrow">Why a gate</p>
+        <h2 id="why-h">One credential to guard, and a line that stays drawn.</h2>
+      </div>
+      <div class="facts">
+        <div class="fact deal"><h3>Nothing to leak</h3><p>The token or GitHub App key lives in one place. Machines hold no login and no token, and you rotate in one place. With a GitHub App, installation tokens are minted and renewed in memory.</p></div>
+        <div class="fact deal"><h3>Drawn at the gate</h3><p>Branch protection alone does not stop an agent's token from cutting a release or touching <code>main</code> where it is not enabled. Unmanaged mode refuses those pushes before they reach GitHub.</p></div>
+        <div class="fact deal"><h3>Keeps your remotes</h3><p>A <code>url.&lt;base&gt;.insteadOf</code> rewrite sends <code>https://github.com/&lt;owner&gt;/</code> and <code>git@github.com:&lt;owner&gt;/</code> through the gate, so clones and submodules need no change.</p></div>
+      </div>
+      <div class="bench">
+        <div class="deal"><strong>6.92 s</strong><span>cloning a 256 MB repository straight from the upstream, best of 3</span></div>
+        <div class="deal"><strong>6.90 s</strong><span>the same clone through gitgate, best of 3</span></div>
+      </div>
+      <p class="note">From the repository's own benchmark (<code>cargo test --release --test git bench -- --ignored --nocapture</code>): one run on an arm64 Linux VM over loopback, against a local <code>git http-backend</code>, so it measures gitgate's overhead and not a network. Your numbers will differ.</p>
+    </div>
+  </section>
+
+  <section id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="eyebrow">Install</p>
+        <h2 id="install-h">Run it, then point git at it.</h2>
+        <p>Release builds are signed with minisign. gitgate has no TLS of its own: run it on a private network, behind a TLS proxy such as Caddy, nginx or <code>tailscale serve</code>, or both.</p>
+      </div>
+      <div class="setup">
+        <div class="deal">
+          <h3>1. Install and configure</h3>
+          <p>A token, the owner you serve, and who may use each mode. <a href="https://github.com/ailio-technologies-inc/gitgate/blob/main/docs/configuration.md">Every setting</a> is an environment variable.</p>
+          <div class="code"><button class="copy" type="button">Copy</button><pre><span class="cmt"># the release build, checked against SHA256SUMS (and minisign, if installed)</span>
+curl -fsSL https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh | sh
+<span class="cmt"># or from source</span>
+cargo install --locked --git https://github.com/ailio-technologies-inc/gitgate
+
+<span class="cmt"># .env</span>
+GITGATE_LISTEN=0.0.0.0:8080
+GITGATE_TOKEN_FILE=/run/secrets/github-token
+GITGATE_OWNERS=acme
+GITGATE_UNMANAGED_FROM=10.0.0.0/8
+GITGATE_MANAGED_SECRET_FILE=/run/secrets/gitgate-managed
+
+gitgate</pre></div>
+        </div>
+        <div class="deal">
+          <h3>2. Point git at the gate</h3>
+          <p>On each machine. Use <code>/managed/</code> where full access is needed.</p>
+          <div class="code"><button class="copy" type="button">Copy</button><pre>git config --global url."https://gate.example/unmanaged/acme/".insteadOf "https://github.com/acme/"
+git config --global --add url."https://gate.example/unmanaged/acme/".insteadOf "git@github.com:acme/"
+
+git clone https://github.com/acme/infra     <span class="cmt"># goes through gitgate</span></pre></div>
+          <p style="margin-top:14px">Or run the container: <code>docker run --env-file .env -p 8080:8080 gitgate</code>, built from the repository's Dockerfile (static musl on distroless, non-root).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="faq" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="sec-head"><p class="eyebrow">Questions</p><h2 id="faq-h">What people ask.</h2></div>
+      <div class="faq">
+        <details><summary>Does this replace GitHub branch protection?</summary><p>No. What a push may do upstream is still the credential's, and GitHub's branch protection applies to gitgate's credential like anyone's. Unmanaged mode is a second lock for machines you do not want to push to <code>main</code> or cut releases.</p></details>
+        <details><summary>Which credentials can it use?</summary><p>A personal access token (fine-grained or classic), from the environment or a file that is re-read every minute, or a GitHub App. With an App, gitgate signs a short-lived JWT, finds the owner's installation, mints an installation token, optionally narrowed with <code>GITGATE_APP_PERMISSIONS</code>, and renews it before it expires. Installation tokens are kept in memory only.</p></details>
+        <details><summary>Does it work with GitHub Enterprise Server?</summary><p>Yes: set <code>GITGATE_UPSTREAM</code> to the host and <code>GITGATE_API</code> to its <code>/api/v3</code>.</p></details>
+        <details><summary>How does it know who is calling?</summary><p>By address (IPs and CIDRs, with <code>X-Forwarded-For</code> believed only from <code>GITGATE_TRUSTED_PROXIES</code>) or by a per-mode secret sent as a Basic password or Bearer token. Whatever admits a caller to managed admits it to unmanaged; nothing admits an unmanaged caller to managed.</p></details>
+        <details><summary>Is it a GitHub API proxy? What about LFS?</summary><p>No. Only git's smart-HTTP upload and receive services are proxied. There is no API, no web pages, and no Git LFS.</p></details>
+        <details><summary>Does it terminate TLS?</summary><p>No. Run it on a private network or behind a TLS proxy. The <code>/healthz</code>, <code>/readyz</code> and <code>/metrics</code> endpoints are not admission-checked, so keep gitgate off networks you do not trust.</p></details>
+        <details><summary>What is not covered in unmanaged mode?</summary><p>Signed (<code>push-cert</code>), shallow and compressed pushes are refused, because gitgate would not read them. A push whose command section is over <code>GITGATE_MAX_COMMAND_BYTES</code> is refused too.</p></details>
+        <details><summary>What is the license?</summary><p>MIT or Apache-2.0, at your option.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <section class="close" aria-labelledby="close-h">
+    <div class="wrap">
+      <h2 id="close-h">Let the machines push. Keep the keys.</h2>
+      <div class="cta">
+        <a class="btn" href="https://github.com/ailio-technologies-inc/gitgate">Get gitgate on GitHub</a>
+        <a class="btn alt" href="https://github.com/ailio-technologies-inc/gitgate/blob/main/docs/configuration.md">Read the configuration</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>gitgate · MIT or Apache-2.0 · an <a href="https://ailio.dev">Ailio</a> project</span>
+    <ul>
+      <li><a href="https://github.com/ailio-technologies-inc/gitgate">Source</a></li>
+      <li><a href="https://github.com/ailio-technologies-inc/gitgate/releases">Releases</a></li>
+      <li><a href="https://github.com/ailio-technologies-inc/gitgate/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/ailio-technologies-inc/gitgate/blob/main/SECURITY.md">Security</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/site.js" defer></script>
+</body>
+</html>
