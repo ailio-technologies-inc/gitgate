@@ -3,6 +3,11 @@
 .setup-split .btn { gap: 8px; }
 .setup-split__main { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
 .setup-split__main svg { color: var(--p-accent, #1a4be0); flex: none; }
+/* the label keeps one width whether it reads "Set up with AI" or "Prompt copied", so the row never re-wraps on a click */
+.setup-split__main > span { display: inline-block; min-width: 8.4em; text-align: left; }
+/* one ring around whichever half has keyboard focus, outside its border (a click shows none) */
+.setup-split .btn:focus { outline: none; }
+.setup-split .btn:focus-visible { outline: 2px solid var(--p-accent, #1a4be0); outline-offset: 2px; }
 .setup-split__toggle { padding-inline: 12px; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
 .setup-split__toggle svg { transition: transform .16s ease; }
 .setup-split__toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
@@ -14,7 +19,7 @@
 .setup-split__menu strong { font-size: 15px; font-weight: 500; }
 .setup-split__menu span { font-size: 13px; color: #4a4a4a; }
 .setup-split__menu code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; overflow-wrap: anywhere; }
-.hero__note { margin: 12px 0 0; font-size: 14px; color: #4a4a4a; min-height: 1.4em; }
+.hero__note { margin: 12px 0 0; font-size: 14px; color: #4a4a4a; min-height: 1.4em; max-width: 46ch; }
 .ai-prompt { display: block; width: 100%; height: 96px; margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid #e3e3e3; background: #fafafa; color: #111; font: 13px/1.5 var(--font-mono, ui-monospace, monospace); resize: vertical; }
 .ai-prompt[hidden] { display: none; }
 @media (max-width: 639px) {
