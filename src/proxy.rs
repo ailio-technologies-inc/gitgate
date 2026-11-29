@@ -41,6 +41,17 @@ pub struct Route {
 }
 
 impl Route {
+    /// The git service, as a metrics label.
+    pub fn service(&self) -> &'static str {
+        match self.path.as_str() {
+            "info/refs?service=git-upload-pack" => "advertise_upload_pack",
+            "info/refs?service=git-receive-pack" => "advertise_receive_pack",
+            "git-upload-pack" => "upload_pack",
+            "git-receive-pack" => "receive_pack",
+            _ => "other",
+        }
+    }
+
     /// The upstream token this request needs: receive-pack (its advertisement too) pushes in the request's mode; anything
     /// else fetches.
     pub fn want(&self) -> Want<'_> {
@@ -257,14 +268,15 @@ impl State {
             None => None,
         };
         let client = crate::upstream::client();
+        let metrics = Arc::new(Metrics::default());
         let api = Api {
             base: cfg.api.clone(),
             user_agent: cfg.user_agent.clone(),
             client: client.clone(),
+            metrics: Some(metrics.clone()),
         };
         let tokens = Tokens::new(cfg.credential.clone());
         let audit = Audit::start(&cfg.audit, client.clone(), cfg.user_agent.clone());
-        let metrics = Metrics::default();
         for (name, help) in [
             (
                 "gitgate_requests_total",
@@ -318,7 +330,7 @@ impl State {
             client,
             api,
             tokens: Arc::new(tokens),
-            metrics: Arc::new(metrics),
+            metrics,
             audit: Arc::new(audit),
             limiter: Arc::new(Limiter::default()),
             ledger,
@@ -372,6 +384,7 @@ impl State {
             base: cfg.api.clone(),
             user_agent: cfg.user_agent.clone(),
             client: self.client.clone(),
+            metrics: Some(self.metrics.clone()),
         };
         State {
             cfg,
@@ -399,8 +412,12 @@ impl State {
         if let Some((b, at)) = self.defaults.lock().await.get(&key)
             && at.elapsed() < Duration::from_secs(600)
         {
+            self.metrics
+                .inc("gitgate_default_branch_lookups_total", &[("cache", "hit")]);
             return Ok(b.clone());
         }
+        self.metrics
+            .inc("gitgate_default_branch_lookups_total", &[("cache", "miss")]);
         let (status, v) = self
             .api
             .call(Method::GET, &format!("/repos/{owner}/{repo}"), token, None)
@@ -855,6 +872,12 @@ async fn serve(
         (&Method::GET, "/metrics") => {
             let mut s = state.metrics.render();
             s += &format!(
+                "# TYPE gitgate_token_mints_total counter\ngitgate_token_mints_total{{result=\"ok\"}} {}\n\
+                 gitgate_token_mints_total{{result=\"failed\"}} {}\n",
+                state.tokens.mints.load(Relaxed),
+                state.tokens.mint_failures.load(Relaxed)
+            );
+            s += &format!(
                 "# TYPE gitgate_audit_dropped_total counter\ngitgate_audit_dropped_total {}",
                 state.audit.dropped.load(Relaxed)
             );
@@ -1158,7 +1181,16 @@ async fn serve(
             StreamBody::new(stream::once(async move { Ok(Frame::data(h)) }).chain(rest))
                 .boxed_unsync()
         }
-        None => body.boxed_unsync(),
+        None => {
+            let counter = bytes_up.clone();
+            StreamBody::new(body.into_data_stream().map(move |r| {
+                if let Ok(d) = &r {
+                    counter.fetch_add(d.len() as u64, Relaxed);
+                }
+                r.map(Frame::data)
+            }))
+            .boxed_unsync()
+        }
     });
     let advertisement = r.path.starts_with("info/refs");
     let started = Instant::now();
@@ -1227,6 +1259,19 @@ async fn serve(
         break res;
     };
     let status = res.status();
+    let service = r.service();
+    let class = ["1xx", "2xx", "3xx", "4xx", "5xx"]
+        .get((status.as_u16() / 100).saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("other");
+    state
+        .metrics
+        .inc("gitgate_upstream_responses_total", &[("class", class)]);
+    state.metrics.observe(
+        "gitgate_upstream_seconds",
+        &[("mode", m), ("service", service)],
+        started.elapsed().as_secs_f64(),
+    );
     tracing::info!(request_id = rid, %ip, mode = m, caller = who, owner = %r.owner, repo = %r.repo, path = %r.path, status = status.as_u16(), ms = started.elapsed().as_millis() as u64, "git");
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::NOT_FOUND {
         if let Some(p) = &push {
@@ -1253,17 +1298,37 @@ async fn serve(
         );
     }
     let (rp, rb) = res.into_parts();
-    let rb: Body = match push {
-        Some(p) => {
-            let st = rp.status.as_u16();
-            let state = state.clone();
-            Watch::new(rb.boxed_unsync(), true, move |report, down, completed| {
-                p.forwarded(&state, st, report, bytes_up.load(Relaxed), down, completed);
-            })
-            .boxed_unsync()
-        }
-        None => rb.boxed_unsync(),
-    };
+    // Every response is watched as it streams: for the bytes and the time it took, and for a push, the report.
+    let st = rp.status.as_u16();
+    let watched = state.clone();
+    let mode = r.mode;
+    let rb: Body = Watch::new(
+        rb.boxed_unsync(),
+        push.is_some(),
+        move |report, down, completed| {
+            let (up, m) = (bytes_up.load(Relaxed), mode.as_str());
+            let metrics = &watched.metrics;
+            metrics.add(
+                "gitgate_bytes_total",
+                &[("mode", m), ("direction", "up")],
+                up,
+            );
+            metrics.add(
+                "gitgate_bytes_total",
+                &[("mode", m), ("direction", "down")],
+                down,
+            );
+            metrics.observe(
+                "gitgate_request_seconds",
+                &[("mode", m), ("service", service)],
+                started.elapsed().as_secs_f64(),
+            );
+            if let Some(p) = push {
+                p.forwarded(&watched, st, report, up, down, completed);
+            }
+        },
+    )
+    .boxed_unsync();
     let mut out = Response::new(rb);
     *out.status_mut() = rp.status;
     for h in PASS_DOWN {

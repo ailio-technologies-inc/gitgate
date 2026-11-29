@@ -449,7 +449,7 @@ answering. A genuinely missing repository is therefore reported a few seconds la
 
 ## Metrics
 
-Counters (label values come from configuration or fixed sets, never from requests, so series stay bounded):
+Counters, histograms (buckets from 5 ms to 300 s) and one gauge (label values come from configuration or fixed sets, never from requests, so series stay bounded):
 
 | Metric | Labels | Counts |
 | --- | --- | --- |
@@ -463,6 +463,13 @@ Counters (label values come from configuration or fixed sets, never from request
 | `gitgate_policy_evaluated_total` | `rule` | would-be refusals of rules in report-only mode |
 | `gitgate_rate_limited_total` | `caller` | requests refused by the caller's rate limit |
 | `gitgate_api_requests_total` | `mode`, `caller`, `decision` | API leg requests: `forwarded`, `refused`, `unknown_caller` |
+| `gitgate_request_seconds` (histogram) | `mode`, `service` | git requests, from asking the upstream to the response's last byte; `service` is `advertise_upload_pack`, `advertise_receive_pack`, `upload_pack` or `receive_pack` |
+| `gitgate_upstream_seconds` (histogram) | `mode`, `service` | time until the upstream's response headers |
+| `gitgate_upstream_responses_total` | `class` | upstream git responses by status class (`2xx`, `4xx`, ...) |
+| `gitgate_bytes_total` | `mode`, `direction` | git bytes through gitgate, `up` (to the upstream) and `down` |
+| `gitgate_token_mints_total` | `result` | installation tokens minted (`ok`) and mints that failed |
+| `gitgate_default_branch_lookups_total` | `cache` | unmanaged pushes' default-branch lookups, `hit` or `miss` |
+| `gitgate_github_rate_limit_remaining` (gauge) | `resource` | GitHub's `X-RateLimit-Remaining` in its latest answer to gitgate (`core`, `graphql`, ...) |
 
 | `gitgate_lfs_batches_total` | `mode`, `operation`, `decision` | Git LFS batch requests: `download` or `upload`; `forwarded`, `partial`, `refused` (by gitgate), `failed` |
 | `gitgate_lfs_transfers_total` | `action` | LFS transfers streamed through gitgate (`download`, `upload`, `verify`) |

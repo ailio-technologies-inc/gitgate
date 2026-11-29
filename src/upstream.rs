@@ -53,6 +53,24 @@ pub struct Api {
     pub base: String,
     pub user_agent: String,
     pub client: HttpClient,
+    /// Where GitHub's `X-RateLimit-Remaining` answers are recorded, when set.
+    pub metrics: Option<std::sync::Arc<crate::metrics::Metrics>>,
+}
+
+/// Records GitHub's remaining rate limit from a response's headers (`X-RateLimit-Remaining`, `X-RateLimit-Resource`).
+pub fn note_rate_limit(metrics: &crate::metrics::Metrics, headers: &hyper::HeaderMap) {
+    let get = |h: &str| headers.get(h).and_then(|v| v.to_str().ok());
+    let Some(left) = get("x-ratelimit-remaining").and_then(|v| v.parse::<i64>().ok()) else {
+        return;
+    };
+    let resource = get("x-ratelimit-resource")
+        .filter(|r| r.len() <= 32 && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .unwrap_or("core");
+    metrics.set(
+        "gitgate_github_rate_limit_remaining",
+        &[("resource", resource)],
+        left,
+    );
 }
 
 impl Api {
@@ -87,6 +105,9 @@ impl Api {
             .await
             .context("the API timed out")??;
         let status = res.status().as_u16();
+        if let Some(m) = &self.metrics {
+            note_rate_limit(m, res.headers());
+        }
         let bytes = res.into_body().collect().await?.to_bytes();
         Ok((
             status,
@@ -224,6 +245,9 @@ pub struct Tokens {
     /// Never held across an await: it only hands out slots.
     tokens: std::sync::Mutex<HashMap<Key, Slot>>,
     file: Mutex<Option<(String, Instant)>>,
+    /// Installation tokens minted, and mints that failed.
+    pub mints: std::sync::atomic::AtomicU64,
+    pub mint_failures: std::sync::atomic::AtomicU64,
 }
 
 /// A token and, for a minted one, when it was minted.
@@ -256,6 +280,8 @@ impl Tokens {
             installations: Default::default(),
             tokens: Default::default(),
             file: Mutex::new(None),
+            mints: Default::default(),
+            mint_failures: Default::default(),
         }
     }
 
@@ -328,7 +354,17 @@ impl Tokens {
         }
         let jwt = app_jwt(id, key_pem, now())?;
         let path = format!("/app/installations/{installation}/access_tokens");
-        let (status, v) = api.call(Method::POST, &path, &jwt, Some(body)).await?;
+        let (status, v) = api
+            .call(Method::POST, &path, &jwt, Some(body))
+            .await
+            .inspect_err(|_| {
+                self.mint_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })?;
+        if !(200..300).contains(&status) {
+            self.mint_failures
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // GitHub answers 422 for a repository that does not exist or the installation does not cover (a 404 is the
         // installation itself: an operator's problem, not the caller's).
         if let Some(r) = repo
@@ -347,6 +383,8 @@ impl Tokens {
             .context("no token in the answer")?
             .to_string();
         tracing::info!(installation, repo, purpose = ?want.purpose, "minted an installation token");
+        self.mints
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let at = Instant::now();
         *entry = Some(Entry {
             value: t.clone(),
@@ -564,6 +602,7 @@ mod tests {
             base: format!("http://127.0.0.1:{port}"),
             user_agent: "test".into(),
             client: client(),
+            metrics: None,
         };
         (api, stand)
     }

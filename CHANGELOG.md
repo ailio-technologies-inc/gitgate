@@ -43,6 +43,8 @@
   (`"kind":"api"`). The `token <secret>` authorization scheme is accepted for callers.
 - **Reload on `SIGHUP`**: `.env`, the callers file and the TLS files are read again and applied to new requests (revoke a
   caller, switch unmanaged pushes off, change policy) without a restart; caches, metrics, buckets and the ledger carry over.
+- **Richer metrics**: request and upstream latency histograms by mode and service, bytes up and down, upstream status
+  classes, token mints and failures, default-branch cache hits, and GitHub's remaining rate limit as a gauge.
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
 - **Git LFS**: the batch API (`POST .../info/lfs/objects/batch`) and the locks API are proxied with gitgate's credential and
