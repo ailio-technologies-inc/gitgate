@@ -205,7 +205,6 @@ struct World {
     root: std::path::PathBuf,
     port: u16,
     upstream_port: u16,
-    #[allow(dead_code)]
     stand: Arc<Stand>,
     state: Arc<State>,
 }
@@ -671,12 +670,37 @@ fn app_key() -> Option<String> {
 }
 
 fn app(key: String) -> Credential {
-    Credential::App {
-        id: "1".into(),
-        key_pem: key,
-        installation_id: None,
-        permissions: None,
+    Credential::app("1", key)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn app_tokens_are_minted_per_repository_and_purpose() {
+    let Some(key) = app_key() else { return };
+    let w = World::new(|c| c.credential = app(key)).await;
+    let (ok, err) = w.push(&w.url("unmanaged"), &["HEAD:agent/one"]).await;
+    assert!(ok, "{err}");
+    let (ok, err) = w.push(&w.url("managed"), &["HEAD:main"]).await;
+    assert!(ok, "{err}");
+    let bodies: Vec<serde_json::Value> = w
+        .stand
+        .minted
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, b)| b.clone())
+        .collect();
+    // The clones share one fetch token; each kind of push has its own. Every one names the repository alone.
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    for b in &bodies {
+        assert_eq!(b["repositories"], serde_json::json!(["demo"]), "{b}");
     }
+    let fetch = serde_json::json!({ "contents": "read", "metadata": "read" });
+    let unmanaged = serde_json::json!({ "contents": "write", "metadata": "read" });
+    assert_eq!(bodies[0]["permissions"], fetch, "the first clone");
+    assert_eq!(bodies[1]["permissions"], unmanaged, "the unmanaged push");
+    assert!(bodies[1]["permissions"].get("workflows").is_none());
+    // Managed with no permissions configured asks for everything the installation has.
+    assert_eq!(bodies[2], serde_json::json!({ "repositories": ["demo"] }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

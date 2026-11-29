@@ -7,7 +7,7 @@ use crate::{
     metrics::Metrics,
     pkt::{self, Command, Commands},
     report::{Report, Watch},
-    upstream::{Api, Body, HttpClient, Minted, Tokens, full},
+    upstream::{Api, Body, HttpClient, Minted, Purpose, Tokens, Unreachable, Want, full},
 };
 use base64::Engine;
 use bytes::{Bytes, BytesMut};
@@ -36,6 +36,23 @@ pub struct Route {
     /// The path after `<repo>.git/`, query included.
     pub path: String,
     pub push: bool,
+}
+
+impl Route {
+    /// The upstream token this request needs: receive-pack (its advertisement too) pushes in the request's mode; anything
+    /// else fetches.
+    pub fn want(&self) -> Want<'_> {
+        let receive = self.push || self.path == "info/refs?service=git-receive-pack";
+        Want {
+            owner: &self.owner,
+            repo: Some(&self.repo),
+            purpose: if receive {
+                Purpose::Push(self.mode)
+            } else {
+                Purpose::Fetch
+            },
+        }
+    }
 }
 
 fn name_ok(s: &str, extra: &[u8]) -> bool {
@@ -593,8 +610,19 @@ async fn serve(
     state
         .metrics
         .inc("gitgate_requests_total", &[("mode", m), ("caller", who)]);
-    let mut token: Minted = match state.tokens.token(&state.api, &r.owner, false).await {
+    let mut token: Minted = match state.tokens.token(&state.api, &r.want(), false).await {
         Ok(t) => t,
+        // An App token for one repository cannot be minted for a repository the App cannot reach.
+        Err(e) if e.is::<Unreachable>() => {
+            tracing::info!(request_id = rid, owner = %r.owner, repo = %r.repo, "no token: {e:#}");
+            return text(
+                StatusCode::NOT_FOUND,
+                format!(
+                    "{}/{}: not found, or gitgate's credential cannot reach it; check the owner and repository name",
+                    r.owner, r.repo
+                ),
+            );
+        }
         Err(e) => {
             tracing::error!(request_id = rid, owner = %r.owner, "no token: {e:#}");
             return text(
@@ -775,7 +803,7 @@ async fn serve(
             tokio::time::sleep(Duration::from_millis(FRESH_RETRIES_MS[retries])).await;
             retries += 1;
             if retries == 2
-                && let Ok(t) = state.tokens.token(&state.api, &r.owner, true).await
+                && let Ok(t) = state.tokens.token(&state.api, &r.want(), true).await
             {
                 token = t;
             }
@@ -909,6 +937,42 @@ mod tests {
                 "{m} {p} {q:?}"
             );
         }
+    }
+
+    #[test]
+    fn receive_pack_wants_a_push_token_and_everything_else_a_fetch_token() {
+        let org = vec!["acme".to_string()];
+        let want = |m: Method, p: &str, q: Option<&str>| {
+            let r = route(&m, p, q, Mode::Unmanaged, &org).unwrap();
+            (r.want().repo.map(String::from), r.want().purpose)
+        };
+        let fetch = (Some("demo".to_string()), Purpose::Fetch);
+        let q = |s| Some(s);
+        assert_eq!(
+            want(
+                Method::GET,
+                "/acme/demo.git/info/refs",
+                q("service=git-upload-pack")
+            ),
+            fetch
+        );
+        assert_eq!(
+            want(Method::POST, "/managed/acme/demo.git/git-upload-pack", None),
+            fetch
+        );
+        assert_eq!(
+            want(
+                Method::GET,
+                "/acme/demo.git/info/refs",
+                q("service=git-receive-pack")
+            )
+            .1,
+            Purpose::Push(Mode::Unmanaged)
+        );
+        assert_eq!(
+            want(Method::POST, "/managed/acme/demo/git-receive-pack", None).1,
+            Purpose::Push(Mode::Managed)
+        );
     }
 
     #[test]
