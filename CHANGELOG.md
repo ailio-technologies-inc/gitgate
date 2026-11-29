@@ -19,8 +19,24 @@
   git's own per-ref report rather than with a bare `503`.
 - A ref advertisement refused with `401`/`404` right after an installation token was minted is asked again (0.5, 1, 2, 4 s,
   minting anew once), because GitHub can take a few seconds to honour a new token.
+- GitHub App settings `GITGATE_APP_PERMISSIONS_FETCH`, `GITGATE_APP_PERMISSIONS_UNMANAGED`,
+  `GITGATE_APP_PERMISSIONS_MANAGED` (the permissions of each purpose's token) and `GITGATE_APP_TOKEN_SCOPE` (`repository`,
+  the default, or `installation` for organizations that hit GitHub's mint rate limit). gitgate refuses to start if
+  `GITGATE_APP_PERMISSIONS_UNMANAGED` names `workflows`.
 
 ### Changed
+
+- **GitHub App tokens are now per repository and per purpose by default.** Each token names the one repository it is for and
+  only its purpose's permissions: fetches `{"contents":"read","metadata":"read"}`, unmanaged pushes
+  `{"contents":"write","metadata":"read"}` (no `workflows`, so GitHub itself refuses an unmanaged push that touches
+  `.github/workflows/`), managed pushes `GITGATE_APP_PERMISSIONS_MANAGED`, else `GITGATE_APP_PERMISSIONS`, else everything
+  the installation has. `GITGATE_APP_PERMISSIONS` therefore no longer narrows fetches and unmanaged pushes. Tokens are
+  cached per repository and purpose (at most 2,000) and a slow mint no longer holds up other repositories. **Check before
+  upgrading:** the App must still have the permissions requested, at least Contents read/write and Metadata read (and
+  whatever the managed setting names); expect up to three mints per active repository per hour instead of one per
+  installation. A repository the App cannot reach is now a `404` before anything goes upstream. A personal access token is
+  unchanged: it cannot be narrowed (a fine-grained token without the Workflows permission gives the same `workflows`
+  guarantee).
 
 - `/metrics`: `gitgate_requests_total` gains a `caller` label; `gitgate_pushes_total` gains `caller` and `outcome` labels;
   `gitgate_refused_callers_total` gains `mode`. New: `gitgate_ref_updates_total`, `gitgate_token_retries_total`,

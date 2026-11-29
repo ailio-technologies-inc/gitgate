@@ -28,17 +28,46 @@ neither.
 | `GITGATE_TOKEN` | A fine-grained or classic personal access token. Pushes land as that user. |
 | `GITGATE_TOKEN_FILE` | A file holding the token, re-read every minute, so it can be rotated in place. |
 
+A personal access token cannot be narrowed per request: every fetch and push, in either mode, carries the whole token. In
+unmanaged mode that means GitHub enforces only the token's own scope. A fine-grained token without the **Workflows** permission
+gives the same guarantee as an App's unmanaged token (below): GitHub refuses any push that touches `.github/workflows/`.
+
 ### A GitHub App
 
-| Variable | Meaning |
-| --- | --- |
-| `GITGATE_APP_ID` | The App's id. |
-| `GITGATE_APP_PRIVATE_KEY` / `_FILE` | The App's private key, PEM: PKCS#1 (the `.pem` GitHub gives you) or PKCS#8. A literal `\n` in the value is read as a newline, so it fits on one line. |
-| `GITGATE_APP_INSTALLATION_ID` | Optional. The installation to use. Empty: gitgate looks up the installation of each owner it serves (`/orgs/<owner>/installation`, then `/users/<owner>/installation`). |
-| `GITGATE_APP_PERMISSIONS` | Optional JSON object that narrows each installation token, e.g. `{"contents":"write","metadata":"read"}`. |
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_APP_ID` | | The App's id. |
+| `GITGATE_APP_PRIVATE_KEY` / `_FILE` | | The App's private key, PEM: PKCS#1 (the `.pem` GitHub gives you) or PKCS#8. A literal `\n` in the value is read as a newline, so it fits on one line. |
+| `GITGATE_APP_INSTALLATION_ID` | (looked up) | The installation to use. Empty: gitgate looks up the installation of each owner it serves (`/orgs/<owner>/installation`, then `/users/<owner>/installation`) and remembers it. |
+| `GITGATE_APP_PERMISSIONS_FETCH` | `{"contents":"read","metadata":"read"}` | The permissions of a fetch's token (`info/refs?service=git-upload-pack` and `git-upload-pack`, both modes). |
+| `GITGATE_APP_PERMISSIONS_UNMANAGED` | `{"contents":"write","metadata":"read"}` | The permissions of an unmanaged push's token (`info/refs?service=git-receive-pack` and `git-receive-pack`). gitgate refuses to start if it names `workflows` anywhere. |
+| `GITGATE_APP_PERMISSIONS_MANAGED` | `GITGATE_APP_PERMISSIONS`, else everything | The permissions of a managed push's token. Unset (and `GITGATE_APP_PERMISSIONS` unset too): no `permissions` are sent, so the token has everything the installation has. |
+| `GITGATE_APP_PERMISSIONS` | | The older setting, now the fallback for `GITGATE_APP_PERMISSIONS_MANAGED` only. |
+| `GITGATE_APP_TOKEN_SCOPE` | `repository` | `repository`: each token names the one repository it is for. `installation`: tokens name no repository (good for every repository the installation covers), still with the permissions of their purpose. |
 
-Installation tokens last an hour; gitgate mints one on first use, renews it with ten minutes left, and keeps it in memory only.
-Pushes land as the App.
+Each permission value is a JSON object as GitHub's
+[access token API](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app) takes it; an
+empty object is refused (GitHub would read it as everything).
+
+**One token per repository and purpose.** gitgate mints an installation token for each repository and purpose in use (a fetch,
+an unmanaged push, a managed push), asking GitHub for that repository alone (`"repositories": ["<repo>"]`) and that purpose's
+permissions. GitHub itself then refuses the token for any other repository or anything more: a fetch's token cannot push, and an
+unmanaged push's token cannot touch `.github/workflows/` (GitHub requires the `workflows` permission for that), whatever gitgate's
+own checks let through. In unmanaged mode the default-branch lookup (`GET /repos/<owner>/<repo>`) uses the push's token, which
+is why `metadata: read` is part of the defaults; keep it if you set your own. A repository the App cannot reach (GitHub answers
+the mint with `422`) is a `404` to the caller.
+
+The App must have the permissions gitgate asks for: at least **Contents: read and write** and **Metadata: read**, plus whatever
+`GITGATE_APP_PERMISSIONS_MANAGED` names. GitHub refuses to mint a token that asks for more than the installation was granted.
+
+Tokens last an hour; gitgate mints each on first use, renews it with ten minutes left, and keeps it in memory only (at most
+2,000; the expired go first, then the soonest to expire). Concurrent requests for the same repository and purpose share one
+mint, and a slow mint holds up no other repository. Pushes land as the App.
+
+**Mint rate.** Per-repository tokens mean more mints: up to three per repository per hour in use, where one per installation
+used to do. GitHub rate-limits the access token endpoint per App. If an organization with many active repositories hits that
+limit, set `GITGATE_APP_TOKEN_SCOPE=installation`: one token per purpose for the whole installation, so a token is good for
+every repository the installation covers (the per-purpose permissions, and the `workflows` guarantee, still hold).
 
 ## Who may use each mode
 

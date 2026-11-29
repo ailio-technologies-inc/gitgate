@@ -137,8 +137,9 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
   either refuses the whole push with a `report-status` git prints per ref, or streams the bytes it read followed by the rest
   of the body.
 - **Credential.** The upstream sees a Basic `x-access-token:<token>`. With a GitHub App, gitgate signs a short-lived JWT, finds
-  the owner's installation, mints an installation token (optionally narrowed by `GITGATE_APP_PERMISSIONS`) and renews it with
-  ten minutes left. A token file is re-read every minute, so it can be rotated in place.
+  the owner's installation, mints an installation token for the one repository and purpose at hand (a fetch gets contents
+  read; an unmanaged push contents write and never `workflows`, so GitHub itself refuses changes to `.github/workflows/`) and
+  renews it with ten minutes left. A token file is re-read every minute, so it can be rotated in place.
 - **Upstream user agent.** git's own (`git/<version>`) is passed through; anything else gets `GITGATE_USER_AGENT`.
 
 <p align="center">
