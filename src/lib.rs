@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod callers;
 pub mod config;
+pub mod content;
 pub mod limit;
 pub mod metrics;
 pub mod ownership;

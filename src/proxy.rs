@@ -186,6 +186,8 @@ pub struct State {
     pub ledger: Option<Ledger>,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
+    /// The pack content policy, when `GITGATE_CONTENT_POLICY` is on.
+    pub content: Option<crate::content::Checker>,
     defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
 }
 
@@ -259,6 +261,11 @@ impl State {
         for m in ["managed", "unmanaged"] {
             metrics.add("gitgate_refused_callers_total", &[("mode", m)], 0);
         }
+        let content = cfg
+            .content
+            .clone()
+            .map(|p| crate::content::Checker::new(p, &metrics))
+            .transpose()?;
         for name in [
             "gitgate_refused_pushes_total",
             "gitgate_upstream_errors_total",
@@ -276,6 +283,7 @@ impl State {
             limiter: Limiter::default(),
             ledger,
             tls,
+            content,
             defaults: Mutex::new(HashMap::new()),
         })
     }
@@ -829,6 +837,7 @@ async fn serve(
 
     // A push: its commands are read before a byte goes upstream (unmanaged: and checked).
     let mut head: Option<Bytes> = None;
+    let mut spooled: Option<(crate::content::Prefix, u64)> = None;
     let mut push: Option<Push> = None;
     if r.push {
         if r.mode == Mode::Unmanaged && parts.headers.contains_key(header::CONTENT_ENCODING) {
@@ -953,6 +962,25 @@ async fn serve(
             p.evaluated = evaluated;
             let mut refused = refused;
             if refused.is_empty()
+                && let Some(content) = &state.content
+            {
+                let c = content
+                    .check(
+                        &state,
+                        &r.owner,
+                        &r.repo,
+                        &p.commands,
+                        &buf,
+                        &mut body,
+                        policy.enforces(Rule::Content),
+                        rid,
+                    )
+                    .await;
+                refused.extend(c.refused);
+                p.evaluated.extend(c.evaluated);
+                spooled = c.body;
+            }
+            if refused.is_empty()
                 && let Some(ledger) = &state.ledger
                 && !to_claim.is_empty()
             {
@@ -1030,15 +1058,24 @@ async fn serve(
     let mut body = Some(match head {
         Some(h) => {
             let counter = bytes_up.clone();
-            counter.fetch_add(h.len() as u64, Relaxed);
+            // With the content policy, the bytes read and the spooled pack, in place of the bytes read.
+            let first = match spooled {
+                Some((s, n)) => {
+                    counter.fetch_add(n, Relaxed);
+                    s
+                }
+                None => {
+                    counter.fetch_add(h.len() as u64, Relaxed);
+                    stream::once(async move { Ok(Frame::data(h)) }).boxed()
+                }
+            };
             let rest = body.into_data_stream().map(move |r| {
                 if let Ok(d) = &r {
                     counter.fetch_add(d.len() as u64, Relaxed);
                 }
                 r.map(Frame::data)
             });
-            StreamBody::new(stream::once(async move { Ok(Frame::data(h)) }).chain(rest))
-                .boxed_unsync()
+            StreamBody::new(first.chain(rest)).boxed_unsync()
         }
         None => body.boxed_unsync(),
     });

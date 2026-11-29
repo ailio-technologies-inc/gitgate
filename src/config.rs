@@ -184,6 +184,8 @@ pub struct Config {
     pub log_json: bool,
     /// Where push audit records go besides the log.
     pub audit: Sinks,
+    /// The pack content policy for unmanaged pushes (`GITGATE_CONTENT_POLICY`); None streams pushes unread.
+    pub content: Option<crate::content::ContentPolicy>,
 }
 
 impl Default for Config {
@@ -214,11 +216,12 @@ impl Default for Config {
             upstream_timeout: Duration::from_secs(600),
             log_json: false,
             audit: Sinks::default(),
+            content: None,
         }
     }
 }
 
-fn var(name: &str) -> Option<String> {
+pub(crate) fn var(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
@@ -248,7 +251,7 @@ fn json_var(name: &str) -> Result<Option<Value>> {
         .transpose()
 }
 
-fn list(name: &str) -> Vec<String> {
+pub(crate) fn list(name: &str) -> Vec<String> {
     var(name)
         .map(|v| {
             v.split(',')
@@ -270,7 +273,7 @@ fn nets(name: &str) -> Result<Vec<IpNet>> {
         .collect()
 }
 
-fn flag(name: &str, default: bool) -> Result<bool> {
+pub(crate) fn flag(name: &str, default: bool) -> Result<bool> {
     match var(name).as_deref() {
         None => Ok(default),
         Some("1" | "true" | "yes" | "on") => Ok(true),
@@ -279,7 +282,7 @@ fn flag(name: &str, default: bool) -> Result<bool> {
     }
 }
 
-fn num<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
+pub(crate) fn num<T: std::str::FromStr>(name: &str, default: T) -> Result<T> {
     match var(name) {
         None => Ok(default),
         Some(v) => v
@@ -389,10 +392,11 @@ impl Config {
         policy.read_only = flag("GITGATE_UNMANAGED_READ_ONLY", false)?;
         for r in list("GITGATE_POLICY_EVALUATE") {
             policy.evaluate.push(Rule::parse_evaluable(&r).with_context(|| {
-                format!("GITGATE_POLICY_EVALUATE: {r}: one of branches, deletes, ownership, repos, read_only, rate")
+                format!("GITGATE_POLICY_EVALUATE: {r}: one of branches, deletes, ownership, repos, read_only, rate, content")
             })?);
         }
         let state_dir = var("GITGATE_STATE_DIR").map(PathBuf::from);
+        let content = crate::content::ContentPolicy::from_env(state_dir.as_deref())?;
         let branch_ownership = flag("GITGATE_UNMANAGED_BRANCH_OWNERSHIP", false)?;
         if branch_ownership && state_dir.is_none() {
             bail!(
@@ -440,6 +444,7 @@ impl Config {
                 webhook: var("GITGATE_AUDIT_WEBHOOK"),
                 webhook_secret: secret("GITGATE_AUDIT_WEBHOOK_SECRET")?,
             },
+            content,
         })
     }
 }
