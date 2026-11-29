@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="640" viewBox="0 0 360 640" role="img" aria-labelledby="t d">
+<title id="t">gitgate: machines, one gate, GitHub</title>
+<desc id="d">Three machines with no GitHub login clone, fetch and push to gitgate. In managed mode gitgate passes everything the credential may do to GitHub: any branch, tags, deletes. In unmanaged mode it passes fetches and pushes of ordinary branches and refuses main, tags and releases. gitgate adds the token or GitHub App credential and streams git to GitHub.</desc>
+<rect width="360" height="640" rx="16" fill="#ffffff"/>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#53636e"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0f9a6b"/></marker><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#b86e00"/></marker></defs>
+<g font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<text x="16" y="28" font-size="12" font-weight="600" fill="#53636e">machines on a private network, no GitHub login</text>
+<rect x="16" y="42" width="102" height="52" rx="10" fill="#f4f7f8" stroke="#d5dde1"/><text x="67" y="65" font-size="14" font-weight="600" fill="#0e1b26" text-anchor="middle">agent VM</text><text x="67" y="83" font-size="11" fill="#53636e" text-anchor="middle">no login</text>
+<rect x="129" y="42" width="102" height="52" rx="10" fill="#f4f7f8" stroke="#d5dde1"/><text x="180" y="65" font-size="14" font-weight="600" fill="#0e1b26" text-anchor="middle">build box</text><text x="180" y="83" font-size="11" fill="#53636e" text-anchor="middle">no login</text>
+<rect x="242" y="42" width="102" height="52" rx="10" fill="#f4f7f8" stroke="#d5dde1"/><text x="293" y="65" font-size="14" font-weight="600" fill="#0e1b26" text-anchor="middle">laptop</text><text x="293" y="83" font-size="11" fill="#53636e" text-anchor="middle">no login</text>
+<path d="M67 94 V 112 M180 94 V 112 M293 94 V 112 M67 112 H 293" fill="none" stroke="#53636e" stroke-width="1.6"/>
+<path d="M180 112 V 138" fill="none" stroke="#53636e" stroke-width="1.6" marker-end="url(#m)"/>
+<text x="190" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#53636e">git</text>
+<rect x="16" y="142" width="328" height="318" rx="14" fill="#f4f7f8" stroke="#0e1b26" stroke-width="1.5"/>
+<g fill="#0e1b26"><rect x="34" y="166" width="6" height="22"/><rect x="54" y="166" width="6" height="22"/><rect x="30" y="160" width="34" height="5"/></g><circle cx="47" cy="179" r="3.5" fill="#0f9a6b"/>
+<text x="78" y="176" font-size="20" font-weight="700" fill="#0e1b26">gitgate</text><text x="78" y="194" font-size="12" fill="#53636e">adds the credential, checks the push</text>
+<rect x="30" y="214" width="300" height="92" rx="10" fill="#e2f5ed"/>
+<text x="44" y="240" font-size="15" font-weight="700" fill="#0b6b4a">managed</text><text x="44" y="260" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#0b6b4a">/managed/&lt;owner&gt;/&lt;repo&gt;.git</text>
+<rect x="44" y="272" width="78" height="22" rx="11" fill="#ffffff" stroke="#0f9a6b"/><text x="83" y="287" font-size="11.5" font-weight="600" fill="#0b6b4a" text-anchor="middle">any branch</text>
+<rect x="130" y="272" width="44" height="22" rx="11" fill="#ffffff" stroke="#0f9a6b"/><text x="152" y="287" font-size="11.5" font-weight="600" fill="#0b6b4a" text-anchor="middle">tags</text>
+<rect x="182" y="272" width="58" height="22" rx="11" fill="#ffffff" stroke="#0f9a6b"/><text x="211" y="287" font-size="11.5" font-weight="600" fill="#0b6b4a" text-anchor="middle">deletes</text>
+<rect x="30" y="318" width="300" height="94" rx="10" fill="#fdf0d9"/>
+<text x="44" y="344" font-size="15" font-weight="700" fill="#8a5200">unmanaged</text><text x="44" y="364" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8a5200">/unmanaged/&lt;owner&gt;/&lt;repo&gt;.git</text>
+<rect x="216" y="330" width="104" height="22" rx="11" fill="#ffffff" stroke="#b86e00"/><text x="268" y="345" font-size="11.5" font-weight="600" fill="#8a5200" text-anchor="middle">fetch · branches</text>
+<rect x="44" y="376" width="64" height="22" rx="11" fill="#fbe6e6" stroke="#c62f2f"/><text x="76" y="391" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#9b2020" text-anchor="middle">✕ main</text>
+<rect x="116" y="376" width="64" height="22" rx="11" fill="#fbe6e6" stroke="#c62f2f"/><text x="148" y="391" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#9b2020" text-anchor="middle">✕ tags</text>
+<rect x="188" y="376" width="90" height="22" rx="11" fill="#fbe6e6" stroke="#c62f2f"/><text x="233" y="391" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#9b2020" text-anchor="middle">✕ release/*</text>
+<rect x="30" y="424" width="300" height="22" rx="11" fill="#ffffff" stroke="#d5dde1"/>
+<g fill="none" stroke="#53636e" stroke-width="1.5"><rect x="44" y="431" width="9" height="7" rx="1.2"/><path d="M46 431v-2a2.5 2.5 0 0 1 5 0v2"/></g>
+<text x="60" y="439.5" font-size="11.5" font-weight="500" fill="#53636e">token or GitHub App, held here only</text>
+<path d="M110 460 V 530" fill="none" stroke="#0f9a6b" stroke-width="2" marker-end="url(#a)"/>
+<path d="M250 460 V 530" fill="none" stroke="#b86e00" stroke-width="2" marker-end="url(#b)"/>
+<text x="100" y="500" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b6b4a" text-anchor="end">+ credential</text>
+<text x="260" y="500" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#8a5200">branches only</text>
+<rect x="60" y="534" width="240" height="92" rx="14" fill="#f4f7f8" stroke="#d5dde1"/>
+<text x="180" y="566" font-size="18" font-weight="700" fill="#0e1b26" text-anchor="middle">GitHub</text>
+<text x="180" y="586" font-size="12" fill="#53636e" text-anchor="middle">github.com or Enterprise Server</text>
+<text x="180" y="608" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#53636e" text-anchor="middle">git smart HTTP</text>
+</g>
+</svg>
