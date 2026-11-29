@@ -16,14 +16,14 @@ if (split) {
   let timer = 0;
   const later = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { label.textContent = idleLabel; note.textContent = idleNote; }, 4000);
+    timer = setTimeout(() => { label.textContent = idleLabel; note.textContent = idleNote; btn.blur(); }, 4000);
   };
   const copy = (text) => navigator.clipboard && navigator.clipboard.writeText
     ? navigator.clipboard.writeText(text)
     : Promise.reject(new Error('no clipboard'));
   const copyPrompt = () => copy(box.value).then(() => {
     label.textContent = 'Prompt copied';
-    note.textContent = 'Paste it into Claude, ChatGPT or Cursor. It walks you through the setup.';
+    note.textContent = 'Copied. Paste it into Claude, ChatGPT or Cursor.';
     later();
   }, () => {
     box.hidden = false; box.focus(); box.select();
