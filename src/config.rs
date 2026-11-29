@@ -193,6 +193,10 @@ pub struct Config {
     pub audit: Sinks,
     /// The Git LFS batch API proxy.
     pub lfs: Lfs,
+    /// The fetch cache's directory (a bare mirror per repository); none: no cache.
+    pub cache_dir: Option<PathBuf>,
+    /// The most the fetch cache may hold before the least recently used mirrors are removed; none: no limit.
+    pub cache_max_bytes: Option<u64>,
 }
 
 /// Git LFS: what an unmanaged caller may upload, and whether object transfers go through gitgate.
@@ -253,6 +257,8 @@ impl Default for Config {
             log_json: false,
             audit: Sinks::default(),
             lfs: Lfs::default(),
+            cache_dir: None,
+            cache_max_bytes: None,
         }
     }
 }
@@ -553,6 +559,11 @@ impl Config {
                     }
                     None => None,
                 },
+            },
+            cache_dir: var("GITGATE_CACHE_DIR").map(PathBuf::from),
+            cache_max_bytes: match var("GITGATE_CACHE_MAX_BYTES") {
+                Some(_) => Some(num("GITGATE_CACHE_MAX_BYTES", 0)?),
+                None => None,
             },
         })
     }

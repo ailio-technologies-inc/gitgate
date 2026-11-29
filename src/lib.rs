@@ -2,6 +2,7 @@
 //! network clone, fetch and push without logins of their own, in one of two modes: managed (full access) or unmanaged
 //! (no protected branches, no tags).
 pub mod audit;
+pub mod cache;
 pub mod callers;
 pub mod config;
 pub mod ghapi;
