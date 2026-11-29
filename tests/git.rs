@@ -441,7 +441,50 @@ async fn another_owner_is_not_served() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn bench_clone_overhead() {
+    let cache = tempfile::tempdir().unwrap();
     let w = World::new(|_| {}).await;
+    let wc = World::new(|c| c.cache_dir = Some(cache.path().join("cache"))).await;
+    for w in [&w, &wc] {
+        big_repo(w).await;
+    }
+    let direct = w.url("managed").replace(
+        &format!(":{}/managed", w.port),
+        &format!(":{}", w.upstream_port),
+    );
+    for (name, url) in [
+        ("direct ", direct),
+        ("gitgate", w.url("managed")),
+        // The first clone fills the mirror; the best of three is a clone from the cache.
+        ("cached ", wc.url("managed")),
+    ] {
+        let auth = format!(
+            "http.extraHeader=Authorization: Basic {}",
+            base64_encode(&format!("x-access-token:{TOKEN}"))
+        );
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let d = tempfile::tempdir().unwrap();
+            let t = std::time::Instant::now();
+            let mut args = vec!["clone", "-q", "--bare", &url, "x"];
+            if name.starts_with("direct") {
+                args.splice(0..0, ["-c", auth.as_str()]);
+            }
+            let (ok, err) = git(d.path(), &args).await;
+            assert!(ok, "{name}: {err}");
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        println!("{name}: best of 3 {best:.2} s, {:.0} MB/s", 256.0 / best);
+    }
+    println!(
+        "cached: {} hits, {} updated, {} fallbacks",
+        cached(&wc, "hit"),
+        cached(&wc, "updated"),
+        cached(&wc, "fallback")
+    );
+}
+
+/// Replaces the stand-in's trunk with one commit of 256 MiB of incompressible data.
+async fn big_repo(w: &World) {
     let seed = w.root.join("big");
     std::fs::create_dir_all(&seed).unwrap();
     let mut data = vec![0u8; 256 << 20];
@@ -465,29 +508,6 @@ async fn bench_clone_overhead() {
         .await
         .0
     );
-    let direct = w.url("managed").replace(
-        &format!(":{}/managed", w.port),
-        &format!(":{}", w.upstream_port),
-    );
-    for (name, url) in [("direct ", direct), ("gitgate", w.url("managed"))] {
-        let auth = format!(
-            "http.extraHeader=Authorization: Basic {}",
-            base64_encode(&format!("x-access-token:{TOKEN}"))
-        );
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let d = tempfile::tempdir().unwrap();
-            let t = std::time::Instant::now();
-            let mut args = vec!["clone", "-q", "--bare", &url, "x"];
-            if name.starts_with("direct") {
-                args.splice(0..0, ["-c", auth.as_str()]);
-            }
-            let (ok, err) = git(d.path(), &args).await;
-            assert!(ok, "{name}: {err}");
-            best = best.min(t.elapsed().as_secs_f64());
-        }
-        println!("{name}: best of 3 {best:.2} s, {:.0} MB/s", 256.0 / best);
-    }
 }
 
 #[test]
