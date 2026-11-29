@@ -1,0 +1,23 @@
+/* "Set up with AI": a split button (copy the prompt | open the menu) beside the hero's install button, as on tailfuse.ailio.dev */
+.setup-split { position: relative; display: inline-flex; gap: 2px; }
+.setup-split .btn { gap: 8px; }
+.setup-split__main { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+.setup-split__main svg { color: var(--p-accent, #1a4be0); flex: none; }
+.setup-split__toggle { padding-inline: 12px; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+.setup-split__toggle svg { transition: transform .16s ease; }
+.setup-split__toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.setup-split__menu { position: absolute; top: calc(100% + 8px); left: 0; z-index: 30; width: 360px; max-width: calc(100vw - 32px); padding: 6px; display: grid; gap: 2px;
+  background: #fff; border: 1px solid #e3e3e3; border-radius: 12px; box-shadow: 0 18px 44px rgba(17,17,17,.14); text-align: left; }
+.setup-split__menu[hidden] { display: none; }
+.setup-split__menu > * { display: grid; gap: 3px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: none; color: #111; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.setup-split__menu > *:hover, .setup-split__menu > *:focus-visible { background: #f2f4f8; outline: none; }
+.setup-split__menu strong { font-size: 15px; font-weight: 500; }
+.setup-split__menu span { font-size: 13px; color: #4a4a4a; }
+.setup-split__menu code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; overflow-wrap: anywhere; }
+.hero__note { margin: 12px 0 0; font-size: 14px; color: #4a4a4a; min-height: 1.4em; }
+.ai-prompt { display: block; width: 100%; height: 96px; margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid #e3e3e3; background: #fafafa; color: #111; font: 13px/1.5 var(--font-mono, ui-monospace, monospace); resize: vertical; }
+.ai-prompt[hidden] { display: none; }
+@media (max-width: 639px) {
+  .setup-split { width: 100%; } .setup-split__main { flex: 1; justify-content: center; }
+  .setup-split__menu { left: 0; right: 0; width: auto; }
+}
