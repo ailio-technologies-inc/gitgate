@@ -80,9 +80,12 @@ pub fn route(
         }
         None => default_mode,
     };
-    let (owner, repo, rest) = match parts.as_slice() {
-        [o, r, "info", "refs"] => (*o, *r, "info/refs"),
-        [o, r, s @ ("git-upload-pack" | "git-receive-pack")] => (*o, *r, *s),
+    let (owner, repo, rest, lfs) = match parts.as_slice() {
+        [o, r, "info", "refs"] => (*o, *r, "info/refs", None),
+        [o, r, s @ ("git-upload-pack" | "git-receive-pack")] => (*o, *r, *s, None),
+        [o, r, "info", "lfs", tail @ ..] => {
+            (*o, *r, "", Some(crate::lfs::route(method, tail, query)?))
+        }
         _ => return None,
     };
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
@@ -92,7 +95,9 @@ pub fn route(
     {
         return None;
     }
-    let (path, push) = if rest == "info/refs" {
+    let (path, push) = if let Some(p) = lfs {
+        (p, false)
+    } else if rest == "info/refs" {
         if method != Method::GET {
             return None;
         }
@@ -193,6 +198,8 @@ pub struct State {
     pub ghapi: Arc<crate::ghapi::Leg>,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
+    /// Git LFS transfer URLs handed out.
+    pub lfs: Arc<crate::lfs::Lfs>,
     defaults: Arc<Defaults>,
 }
 
@@ -305,6 +312,7 @@ impl State {
         ] {
             metrics.add(name, &[], 0);
         }
+        let lfs = crate::lfs::Lfs::new(&metrics);
         Ok(State {
             cfg,
             client,
@@ -316,6 +324,7 @@ impl State {
             ledger,
             ghapi: Arc::new(crate::ghapi::Leg::default()),
             tls,
+            lfs: Arc::new(lfs),
             defaults: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -374,6 +383,7 @@ impl State {
             limiter: self.limiter.clone(),
             ledger: self.ledger.clone(),
             ghapi: self.ghapi.clone(),
+            lfs: self.lfs.clone(),
             tls: self.tls.clone(),
             defaults: self.defaults.clone(),
         }
@@ -855,6 +865,9 @@ async fn serve(
     if crate::ghapi::is_api(&path) {
         return crate::ghapi::serve(state, peer, req, rid).await;
     }
+    if crate::lfs::is_transfer(&path) {
+        return crate::lfs::transfer(&state, peer, req, rid).await;
+    }
     let Some(r) = route(
         req.method(),
         &path,
@@ -906,6 +919,9 @@ async fn serve(
     state
         .metrics
         .inc("gitgate_requests_total", &[("mode", m), ("caller", who)]);
+    if crate::lfs::is_lfs(&r) {
+        return crate::lfs::serve(&state, caller, &r, ip, req, rid).await;
+    }
     let mut token: Minted = match state.tokens.token(&state.api, &r.want(), false).await {
         Ok(t) => t,
         // An App token for one repository cannot be minted for a repository the App cannot reach.
@@ -1290,6 +1306,18 @@ mod tests {
         );
         assert!(post("/unmanaged/acme/x/git-receive-pack").unwrap().push);
         assert!(get("/other/x/info/refs", Some("service=git-upload-pack"), &none).is_some());
+        let lfs = post("/managed/acme/x.git/info/lfs/objects/batch").unwrap();
+        assert_eq!(
+            (lfs.mode, lfs.repo.as_str(), lfs.path.as_str(), lfs.push),
+            (Mode::Managed, "x", "info/lfs/objects/batch", false)
+        );
+        assert!(crate::lfs::is_lfs(&lfs));
+        assert_eq!(
+            get("/acme/x.git/info/lfs/locks", Some("limit=1"), &org)
+                .unwrap()
+                .path,
+            "info/lfs/locks?limit=1"
+        );
         for (m, p, q) in [
             (
                 Method::GET,
@@ -1309,7 +1337,9 @@ mod tests {
             ),
             (Method::GET, "/acme/x/git-upload-pack", None),
             (Method::POST, "/acme/x/git-upload-pack", Some("a=1")),
-            (Method::POST, "/acme/x/info/lfs/objects/batch", None),
+            (Method::GET, "/acme/x/info/lfs/objects/batch", None),
+            (Method::POST, "/acme/x/info/lfs/objects/other", None),
+            (Method::POST, "/other/x/info/lfs/objects/batch", None),
             (
                 Method::GET,
                 "/acme/../info/refs",

@@ -131,12 +131,15 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_API_LEG` | serve a policy-checked GitHub API (`/api/v3`, `/api/graphql`) for `gh` |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
 | `GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE` | serve HTTPS itself (PEM; reloaded when the files change) |
+| `GITGATE_UNMANAGED_LFS_UPLOAD`, `GITGATE_LFS_MAX_OBJECT_BYTES` | whether unmanaged callers may upload Git LFS objects, and how large |
+| `GITGATE_LFS_PROXY_TRANSFERS` | stream LFS objects through gitgate, for clients that can reach nothing else |
 
 ## How it works
 
 - **Routing.** `GET .../info/refs?service=git-upload-pack|git-receive-pack` and `POST .../git-upload-pack|git-receive-pack`
-  are the git requests served. The owner must be in `GITGATE_OWNERS` when that is set. With the API leg on, `/api/v3/...` and
-  `/api/graphql` are served too, under their own allowlist. No web pages are proxied.
+  are the git requests served, and Git LFS's batch and locks APIs under `.../info/lfs/`. The owner must be in
+  `GITGATE_OWNERS` when that is set. With the API leg on, `/api/v3/...` and `/api/graphql` are served too, under their own
+  allowlist. No web pages are proxied.
 - **Admission.** A caller is identified by its secret (a Basic password or Bearer token, matched against SHA-256 hashes) or its
   address (or, behind a trusted proxy, its `X-Forwarded-For` hop): a named caller from `GITGATE_CALLERS_FILE`, or the mode-wide
   `managed`/`unmanaged` settings. An unknown caller gets `401` and git's prompt for a password; a known one outside its modes
@@ -161,6 +164,8 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 ## Endpoints
 
 - git: `GET .../info/refs?service=git-upload-pack|git-receive-pack`, `POST .../git-upload-pack|git-receive-pack`.
+- Git LFS: `POST .../info/lfs/objects/batch`, the locks API under `.../info/lfs/locks`, and, with
+  `GITGATE_LFS_PROXY_TRANSFERS`, the object transfers at `/lfs-transfer/<id>`.
 - With `GITGATE_API_LEG=true`: `/api/v3/...` and `/api/graphql`, the GitHub API as GitHub Enterprise Server lays it out, so
   `gh` works with `GH_HOST`. No web pages are proxied.
 - `/healthz` (alive), `/readyz` (holds an upstream credential), `/metrics` (Prometheus text). These are not admission-checked.
@@ -173,7 +178,9 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 - Signed (`push-cert`) and compressed pushes are refused in unmanaged mode: gitgate would not read them. Shallow pushes are
   fine.
 - Force pushes are not refused (that needs the pack); use a GitHub ruleset on the agent namespace.
-- Git LFS is not proxied.
+- Git LFS objects go between the client and GitHub's LFS storage directly unless `GITGATE_LFS_PROXY_TRANSFERS` is on; the
+  unmanaged size limit is checked against the size a batch declares (and, with proxied transfers, the upload's length).
+  Transfer URLs live in one process's memory. See [Git LFS](docs/configuration.md#git-lfs).
 - gitgate has no user accounts of its own: callers are told apart by address or by secret (per mode, or per named caller).
 
 ## Benchmark
