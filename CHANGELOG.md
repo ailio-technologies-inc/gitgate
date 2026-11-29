@@ -20,6 +20,23 @@
 - A ref advertisement refused with `401`/`404` right after an installation token was minted is asked again (0.5, 1, 2, 4 s,
   minting anew once), because GitHub can take a few seconds to honour a new token.
 
+- **Agent branch allowlist** (`GITGATE_UNMANAGED_BRANCHES`, per caller `branches`): e.g. `agent/{caller}/*`; fails closed.
+- **Repository allowlists** per mode (`GITGATE_MANAGED_REPOS`, `GITGATE_UNMANAGED_REPOS`) and per caller (`repos`); a
+  repository outside the list answers `404`.
+- **Shallow pushes** are accepted in unmanaged mode (`shallow` lines before the commands), so `--depth 1` clones can push.
+- **Branch ownership** (`GITGATE_UNMANAGED_BRANCH_OWNERSHIP`, `GITGATE_STATE_DIR`): a branch is claimed by the caller whose
+  push creates it, atomically and before the push is forwarded; other callers cannot update it. State is an embedded redb file.
+- `GITGATE_UNMANAGED_ALLOW_DELETES=own`: deletes only of the caller's own branches.
+- **Read-only** switch for unmanaged pushes (`GITGATE_UNMANAGED_READ_ONLY`, per caller `read_only`).
+- **Report-only rules** (`GITGATE_POLICY_EVALUATE`): new rules log and count would-be refusals without refusing.
+- **Per-caller rate limits** (`GITGATE_RATE_LIMIT`, `GITGATE_RATE_BURST`, per caller `rate_per_minute`): `429` with
+  `Retry-After`.
+
+### Breaking
+
+- **Unmanaged mode refuses branch deletes by default.** `GITGATE_UNMANAGED_ALLOW_DELETES` now defaults to `false` (it was
+  `true`). Set it to `true` for the old behaviour, or `own` to let agents delete only their own branches.
+
 ### Changed
 
 - `/metrics`: `gitgate_requests_total` gains a `caller` label; `gitgate_pushes_total` gains `caller` and `outcome` labels;

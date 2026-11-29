@@ -98,25 +98,101 @@ revoked = true                            # refused from now on, without deletin
 ## The unmanaged policy
 
 An unmanaged push is read up to its command section (a few hundred bytes) before a byte goes upstream. It is refused whole, with
-git's own report for each ref, if any command:
+git's own report for each ref (`! [remote rejected] <ref> (<why>)`, each reason saying what to do instead), if any command:
 
-- touches a tag (unless `GITGATE_UNMANAGED_ALLOW_TAGS=true`): `unmanaged: no tags (a tag cuts a release)`;
+- touches a tag (unless `GITGATE_UNMANAGED_ALLOW_TAGS=true`): `unmanaged: no tags (a tag cuts a release; ...)`;
 - touches a branch matching `GITGATE_PROTECTED_BRANCHES`, or the repository's default branch (as `GITGATE_API` reports it,
-  cached for 10 minutes): `unmanaged: <branch> is protected`;
-- deletes a branch, when `GITGATE_UNMANAGED_ALLOW_DELETES=false`: `unmanaged: no deletes`;
-- writes outside `refs/heads/`: `unmanaged: branches under refs/heads/ only`.
+  cached for 10 minutes): `unmanaged: <branch> is protected; push a branch of your own and open a pull request`;
+- writes a branch outside the branch allowlist, when there is one (`GITGATE_UNMANAGED_BRANCHES` or the caller's `branches`):
+  `unmanaged: agent-7 may push only branches matching agent/agent-7/*; push to e.g. agent/agent-7/<topic>`;
+- deletes a branch it may not delete (see `GITGATE_UNMANAGED_ALLOW_DELETES`): `unmanaged: no deletes; ...`;
+- writes outside `refs/heads/`: `unmanaged: branches under refs/heads/ only; ...`;
+- updates a branch another caller owns, or one it did not create, with branch ownership on (below);
+- or the caller, or the whole mode, is read-only: `unmanaged: pushes are switched off for now (read-only); ask an operator`.
 
-If the default branch cannot be learned, the push is refused rather than allowed.
+If the default branch cannot be learned, the push is refused rather than allowed. The protected list and the allowlist both
+apply: a protected branch stays refused even if it matches the allowlist.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `GITGATE_PROTECTED_BRANCHES` | `main,master,production,release/*,releases/*` | Comma-separated branch patterns; `*` matches any run of characters, `/` included. Setting it replaces the list. |
 | `GITGATE_PROTECT_DEFAULT_BRANCH` | `true` | Also protect the repository's default branch. |
+| `GITGATE_UNMANAGED_BRANCHES` | (any) | The only branches an unmanaged push may write, e.g. `agent/{caller}/*`. `{caller}` expands to the caller's name, so agents cannot overwrite each other's branches. Empty: any branch that is not protected. A caller's `branches` replace it. Fails closed: a branch matching nothing is refused. |
 | `GITGATE_UNMANAGED_ALLOW_TAGS` | `false` | Allow tag pushes. |
-| `GITGATE_UNMANAGED_ALLOW_DELETES` | `true` | Allow deleting ordinary branches. |
+| `GITGATE_UNMANAGED_ALLOW_DELETES` | `false` | `false`: no branch deletes. `true`: any branch that is not protected. `own`: only the caller's own branches, those in its `{caller}` namespace or owned by it in the ownership ledger. |
+| `GITGATE_UNMANAGED_READ_ONLY` | `false` | Refuse every unmanaged push (fetches still work): a kill switch for agent pushes. |
 
-Also refused in unmanaged mode, because gitgate would not read them: a compressed push body, a signed push (`push-cert`), a
-shallow push, and a command section over `GITGATE_MAX_COMMAND_BYTES`.
+A push from a shallow clone (`git clone --depth 1`, common in agent sandboxes) is accepted: its `shallow <oid>` lines are
+read and passed on unchanged. Still refused, because gitgate would not read them: a compressed push body, a signed push
+(`push-cert`), and a command section over `GITGATE_MAX_COMMAND_BYTES`.
+
+A force push cannot be told from a fast-forward without the pack, so gitgate does not refuse it; use a GitHub ruleset
+("Block force pushes") on the agent namespace for that. GitHub's branch protection and rulesets apply to gitgate's credential
+like anyone's, and their refusals reach the caller (and the audit log) through git's own report.
+
+## Per-caller scope
+
+Every `[[caller]]` in the callers file may narrow what it does beyond its modes:
+
+```toml
+[[caller]]
+name = "agent-7"
+secret_sha256 = "..."
+repos = ["acme/web", "acme/api-*"]        # owner/repo globs it may reach (replaces the mode's list)
+branches = ["agent/{caller}/*"]           # branches it may push in unmanaged mode (replaces GITGATE_UNMANAGED_BRANCHES)
+read_only = true                          # fetch only
+rate_per_minute = 30                      # replaces GITGATE_RATE_LIMIT
+```
+
+## Repository allowlists
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_MANAGED_REPOS` | (any) | `owner/repo` globs managed requests may reach, e.g. `acme/infra,acme/web-*`. |
+| `GITGATE_UNMANAGED_REPOS` | (any) | The same for unmanaged requests. |
+
+Matching ignores case. A caller's own `repos` replace its mode's list. A repository outside the list is answered like one that
+does not exist (`404`, `not found, or not open to this caller`), for fetches and pushes alike, so names are not revealed.
+`GITGATE_OWNERS` still applies first.
+
+## Rate limits
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_RATE_LIMIT` | `0` (off) | Git requests a minute per caller (a token bucket per caller name). A clone or fetch is two requests, a push two. |
+| `GITGATE_RATE_BURST` | the rate | How many requests a caller may make back to back before the rate applies. |
+
+A caller over its limit gets `429 Too Many Requests` with `Retry-After` and a line git prints. Each named caller has its own
+bucket; all callers admitted by the mode-wide settings share the bucket of `managed` or `unmanaged`. The point is to keep one
+runaway agent from spending the shared credential's GitHub rate limit for everyone.
+
+## Branch ownership
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` | `false` | An unmanaged push may update only branches its caller created through gitgate. |
+| `GITGATE_STATE_DIR` | (none) | Where gitgate keeps state: `ownership.redb`, an embedded ACID store. Required for branch ownership. |
+
+With ownership on, a push that creates a branch claims it for the caller; later pushes to it from another caller are refused
+(`unmanaged: <branch> belongs to agent-7 ...`), and so are pushes to existing branches nobody claimed through gitgate, unless
+the branch is in the caller's own `{caller}` namespace (which is then claimed). The claims of one push are made together, in
+one transaction, **before** the push is forwarded, so two agents racing to create the same branch cannot both pass; a claim is
+released again if the upstream does not take the ref, and when the owner deletes the branch (with
+`GITGATE_UNMANAGED_ALLOW_DELETES=own`). Run one gitgate process per state directory: the store is locked, so a second process
+on the same directory fails at start instead of keeping a diverging ledger. With only a `{caller}` namespace
+(`GITGATE_UNMANAGED_BRANCHES=agent/{caller}/*`) you get most of the protection with no state at all; ownership is for callers
+that share branch names.
+
+## Report-only rules
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITGATE_POLICY_EVALUATE` | (none) | Rules that log and count what they would refuse, without refusing: any of `branches`, `deletes`, `ownership`, `repos`, `read_only`, `rate`. |
+
+Use it to roll out a rule without breaking running agents: each would-be refusal is a log line (`report-only: ...`), a count
+in `gitgate_policy_evaluated_total{rule}`, and, for a push, the ref's `decision: "evaluated"` and `reason` in the audit
+record. With ownership in report-only mode, claims are still recorded, so the ledger is ready when the rule is enforced. The
+rules of the first release (protected branches, tags, refs outside `refs/heads/`) always enforce.
 
 ## The audit log
 
@@ -194,6 +270,8 @@ Counters (label values come from configuration or fixed sets, never from request
 | `gitgate_refused_callers_total` | `mode` | requests from callers not admitted to the mode (git's first, credential-less request of a secret-admitted caller counts too) |
 | `gitgate_upstream_errors_total` | | upstream requests that failed or timed out |
 | `gitgate_token_retries_total` | | ref advertisements asked again because a just-minted token was not honoured yet |
+| `gitgate_policy_evaluated_total` | `rule` | would-be refusals of rules in report-only mode |
+| `gitgate_rate_limited_total` | `caller` | requests refused by the caller's rate limit |
 | `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
 
 ## Pointing git at it

@@ -32,8 +32,9 @@ Every request runs in one of two modes, chosen by the URL:
 | **unmanaged** | `https://gate.example/unmanaged/<owner>/<repo>.git` | fetch, and push ordinary branches only |
 
 Unmanaged is for agents and automation (a software factory, CI-like jobs): an unmanaged push may not touch the default
-branch, `main`, `master`, `production`, `release/*` or `releases/*`, may not push tags (no releases), and may not write
-anything outside `refs/heads/`. gitgate reads the push's commands **before a byte goes upstream** and refuses the whole push
+branch, `main`, `master`, `production`, `release/*` or `releases/*`, may not push tags (no releases), may not delete
+branches, and may not write anything outside `refs/heads/`. Optionally it may write only an agent namespace such as
+`agent/{caller}/*`, only branches its caller created, and only allowlisted repositories. gitgate reads the push's commands **before a byte goes upstream** and refuses the whole push
 with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unmanaged unless set).
 
 <p align="center">
@@ -119,6 +120,9 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_AUDIT_FILE`, `GITGATE_AUDIT_WEBHOOK` | where the per-push JSON audit records go, besides the log |
 | `GITGATE_TRUSTED_PROXIES` | proxies whose `X-Forwarded-For` is believed |
 | `GITGATE_PROTECTED_BRANCHES` | unmanaged's protected branch patterns (`*` matches anything) |
+| `GITGATE_UNMANAGED_BRANCHES` | the only branches unmanaged may write, e.g. `agent/{caller}/*` |
+| `GITGATE_UNMANAGED_REPOS`, `GITGATE_MANAGED_REPOS` | `owner/repo` globs each mode may reach |
+| `GITGATE_RATE_LIMIT` | requests a minute per caller |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
 
 ## How it works
@@ -157,7 +161,9 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 - What a push may do upstream is still the credential's: a token without `workflow` scope cannot push `.github/workflows/`,
   and GitHub's branch protection applies to gitgate's credential like anyone's. Unmanaged mode is a second lock, not a
   replacement for the first.
-- Signed (`push-cert`), shallow and compressed pushes are refused in unmanaged mode: gitgate would not read them.
+- Signed (`push-cert`) and compressed pushes are refused in unmanaged mode: gitgate would not read them. Shallow pushes are
+  fine.
+- Force pushes are not refused (that needs the pack); use a GitHub ruleset on the agent namespace.
 - Git LFS is not proxied.
 - gitgate has no TLS or user accounts of its own: callers are told apart by address or by secret (per mode, or per named
   caller).
