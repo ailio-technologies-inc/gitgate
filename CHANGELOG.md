@@ -37,6 +37,14 @@
 
 - **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
   files change, handshakes in each connection's own task.
+- **Pack content policy** (`GITGATE_CONTENT_POLICY`, off by default): an unmanaged push is spooled to disk
+  (`GITGATE_SPOOL_DIR`, at most `GITGATE_SPOOL_MAX_BYTES`), indexed against a bare mirror of the repository, and its new
+  commits checked before it goes upstream: no changes to `GITGATE_CONTENT_DENY_PATHS` (default `.github/workflows/*`,
+  `.github/actions/*`; a merge counts only what differs from every parent), only `GITGATE_CONTENT_ALLOW_PATHS` when set, a
+  `GITGATE_CONTENT_REQUIRE_TRAILER` on every commit, no blob over `GITGATE_CONTENT_MAX_BLOB_BYTES`. Refusals are in git's
+  per-ref report and say what to do; a push that cannot be checked is refused; `GITGATE_POLICY_EVALUATE=content` runs it
+  report-only. Needs `git` on `PATH`. New metrics `gitgate_content_checks_total{result}` and
+  `gitgate_content_check_milliseconds_total`.
 
 ### Breaking
 
