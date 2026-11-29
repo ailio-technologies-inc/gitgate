@@ -148,6 +148,7 @@ struct World {
     _dir: tempfile::TempDir,
     root: std::path::PathBuf,
     port: u16,
+    upstream_port: u16,
 }
 
 impl World {
@@ -216,6 +217,7 @@ impl World {
             _dir: dir,
             root,
             port,
+            upstream_port: up,
         }
     }
 
@@ -369,4 +371,57 @@ async fn another_owner_is_not_served() {
     let tmp = tempfile::tempdir().unwrap();
     let url = w.url("managed").replace(OWNER, "someone-else");
     assert!(!git(tmp.path(), &["ls-remote", &url]).await.0);
+}
+
+/// `cargo test --release --test git bench -- --ignored --nocapture`: a 256 MB clone, straight from the upstream and through gitgate.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bench_clone_overhead() {
+    let w = World::new(|_| {}).await;
+    let seed = w.root.join("big");
+    std::fs::create_dir_all(&seed).unwrap();
+    let mut data = vec![0u8; 256 << 20];
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    for b in data.iter_mut() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = x as u8;
+    }
+    std::fs::write(seed.join("blob"), &data).unwrap();
+    assert!(git(&seed, &["init", "-q", "-b", "trunk"]).await.0);
+    assert!(git(&seed, &["add", "blob"]).await.0);
+    assert!(git(&seed, &["commit", "-q", "-m", "big"]).await.0);
+    let bare = w.root.join(OWNER).join("demo.git");
+    assert!(
+        git(
+            &seed,
+            &["push", "-q", "-f", bare.to_str().unwrap(), "trunk"]
+        )
+        .await
+        .0
+    );
+    let direct = w.url("managed").replace(
+        &format!(":{}/managed", w.port),
+        &format!(":{}", w.upstream_port),
+    );
+    for (name, url) in [("direct ", direct), ("gitgate", w.url("managed"))] {
+        let auth = format!(
+            "http.extraHeader=Authorization: Basic {}",
+            base64_encode(&format!("x-access-token:{TOKEN}"))
+        );
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let d = tempfile::tempdir().unwrap();
+            let t = std::time::Instant::now();
+            let mut args = vec!["clone", "-q", "--bare", &url, "x"];
+            if name.starts_with("direct") {
+                args.splice(0..0, ["-c", auth.as_str()]);
+            }
+            let (ok, err) = git(d.path(), &args).await;
+            assert!(ok, "{name}: {err}");
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        println!("{name}: best of 3 {best:.2} s, {:.0} MB/s", 256.0 / best);
+    }
 }
