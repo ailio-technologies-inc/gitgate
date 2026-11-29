@@ -1,0 +1,94 @@
+/* paddock's page styles (github.com/ailio-technologies-inc/paddock, site/public/index.html), moved out of the page
+   because the CSP allows no inline style. Unchanged; gitgate's few additions are at the end. */
+:root {
+  --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
+  --p-accent: #1a4be0; --p-accent-ink: #ffffff; --p-action: #1a4be0; --p-action-ink: #ffffff;
+  --p-inv-bg: #111111; --p-inv-surface: #1e1e1e; --p-inv-ink: #ffffff; --p-inv-muted: #9a9a9a;
+  --p-inv-accent: #ffffff; --p-inv-accent-ink: #111111; --p-inv-action: #ffffff; --p-inv-action-ink: #111111;
+  --font-display: "Funnel Display", system-ui, sans-serif;
+  --font-text: "Funnel Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --ly-scale: 0.98;
+}
+
+/* --- */
+  /* the hero collage: the space's desktop, a terminal joining an agent, a badge */
+  .ly-collage .ly-piece > img.shot { object-fit: cover; object-position: top left; background: #fff; }
+  .ly-collage .ly-piece.pc-shot { box-shadow: 0 30px 60px rgba(17,17,17,.16); border: 1px solid #e6e6e6; }
+  .ly-collage .ly-piece.pc-term { background: #0f1115; color: #e6e6e6; font: 400 13px/1.6 var(--font-mono); padding: 18px 20px; box-shadow: 0 30px 60px rgba(0,0,0,.28); }
+  .pc-term .bar { display: flex; gap: 6px; margin-bottom: 14px; }
+  .pc-term .bar i { width: 9px; height: 9px; border-radius: 50%; background: #3a3d44; }
+  .pc-term .p { color: #7aa2ff; } .pc-term .ok { color: #5fd38a; } .pc-term .dim { color: #8b8f98; } .pc-term .hl { color: #f0b38a; }
+  .ly-collage .ly-piece.pc-badge { background: #fff; padding: 16px 18px; display: flex; align-items: center; gap: 14px; font: 500 15px/1.2 var(--font-text); box-shadow: 0 20px 40px rgba(17,17,17,.12); }
+  .pc-badge .mark { width: 32px; height: 32px; }
+  .pc-badge small { display: block; font: 400 12px/1.3 var(--font-text); color: #6b6b6b; }
+  @media (min-width: 640px) { .ly-collage .ly-piece.pc-term { font-size: 14px; padding: 22px 24px; } }
+  @media (max-width: 639px) { .ly-collage .ly-piece.pc-term { font-size: 10px; padding: 12px; } .ly-collage .ly-piece.pc-badge { display: none; } }
+  .hero--triptych .hero__grid { align-items: center; }
+  .hero--triptych .hero-copy { grid-column: 1 / span 4; grid-row: 1; align-self: center; }
+  .hero--triptych .hero-copy .btn-row { margin-top: 32px; }
+  .hero--triptych .ly-collage { grid-column: 5 / span 8; grid-row: 1; height: min(640px, 72vh); align-self: center; }
+  .hero h1 .hl { color: var(--p-accent); }
+  @media (max-width: 1023px) { .hero--triptych .hero-copy, .hero--triptych .ly-collage { grid-column: 1 / -1; grid-row: auto; } .hero--triptych .ly-collage { height: 440px; width: 100%; } }
+  @media (max-width: 639px) { .hero--triptych .ly-collage { height: 320px; } .nav__actions .btn { display: none; } }
+  /* brand */
+  .brand { display: inline-flex; align-items: flex-start; gap: 6px; }
+  .brand__mark { height: 24px; width: auto; display: block; }
+  .brand__badge { font: 500 11px/1 var(--font-mono); text-transform: uppercase; letter-spacing: .08em; color: #ffd60a; background: #111; padding: 5px 7px 4px; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(255,214,10,.35); align-self: flex-start; margin-top: 1px; }
+  .brand__name { font: 500 17px/24px var(--font-display); letter-spacing: -.01em; margin-left: 10px; padding-left: 12px; border-left: 1px solid #e3e3e3; }
+  /* features */
+  .feat { display: grid; gap: 10px; padding-top: 18px; border-top: 1px solid #e6e6e6; }
+  .feat h3 { margin: 0; }
+  .feat p { margin: 0; color: var(--p-muted); max-width: 46ch; }
+  .feat code, .wide-copy code { font: 400 .92em var(--font-mono); color: var(--p-ink); }
+  .wide-shot { border: 1px solid #e6e6e6; box-shadow: 0 30px 60px rgba(17,17,17,.10); width: 100%; height: auto; display: block; }
+  .wide-copy p { color: var(--p-muted); max-width: 52ch; }
+  .wide-grid { align-items: center; row-gap: 32px; }
+  @media (max-width: 1023px) { .wide-grid > * { grid-column: 1 / -1; } }
+  /* install */
+  .tap-grid { align-items: center; }
+  .tap-copy h2 { margin-bottom: 20px; }
+  .tap-copy p { color: #c4c4c4; max-width: 42ch; }
+  .tap-copy code { font: 400 .92em var(--font-mono); color: var(--p-inv-ink); }
+  .tap-copy .btn-row { margin-top: 32px; }
+  .tap-list { list-style: none; margin: 32px 0 0; padding: 0; display: grid; gap: 16px; }
+  .tap-list li { padding-top: 14px; border-top: 1px solid #2f3136; font: 400 15px/1.45 var(--font-text); color: #c4c4c4; }
+  .tap-list b { font: 500 15px var(--font-mono); color: var(--p-inv-ink); }
+  .tap-term { background: #0a0b0d; border: 1px solid #2a2c31; border-radius: var(--r-md); overflow: hidden; box-shadow: 0 40px 80px rgba(0,0,0,.45); }
+  .tap-term__bar { display: flex; align-items: center; gap: 8px; padding: 14px 18px; border-bottom: 1px solid #1f2125; }
+  .tap-term__bar i { width: 11px; height: 11px; border-radius: 50%; }
+  .tap-term__bar i:nth-child(1) { background: #ff5f57; } .tap-term__bar i:nth-child(2) { background: #febc2e; } .tap-term__bar i:nth-child(3) { background: #28c840; }
+  .tap-term__bar span { margin-left: auto; font: 400 12px/1 var(--font-mono); color: #6b6f78; }
+  .tap-term pre { margin: 0; padding: 26px 30px 30px; font: 400 15px/1.75 var(--font-mono); color: #e6e6e6; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tap-term .p { color: #7aa2ff; } .tap-term .ok { color: #5fd38a; } .tap-term .dim { color: #8b8f98; } .tap-term .hl { color: #f0b38a; }
+  @media (max-width: 1023px) { .tap-copy, .tap-term { grid-column: 1 / -1; } .tap-term { margin-top: 32px; } }
+  @media (max-width: 639px) { .tap-term pre { font-size: 11.5px; padding: 16px; } }
+  .closing .close__word { line-height: 1.05; padding-top: .12em; overflow: visible; }
+  .close-name { font: 400 clamp(80px, 16vw, 240px)/1 var(--font-display); letter-spacing: -.05em; }
+
+/* --- gitgate --- */
+/* the collage's pieces (inline style="" is blocked by the CSP) */
+.pc-at-shot { left: 0%; top: 0%; width: 78%; height: 78%; }
+.pc-at-term { left: 24%; top: 50%; width: 76%; }
+.pc-at-badge { left: 4%; top: 82%; width: 32%; }
+/* terminal lines never wrap: the font follows the collage's width (the longest line is 56 columns) */
+.hero--triptych .ly-collage { container-type: inline-size; }
+.ly-collage .ly-piece.pc-term { white-space: nowrap; font-size: min(14px, calc((76cqi - 48px) / 34.5)); }
+@media (max-width: 639px) {
+  .pc-at-term { left: 0%; width: 100%; }
+  .ly-collage .ly-piece.pc-term { font-size: min(10px, calc((100cqi - 24px) / 34.5)); }
+  .tap-term pre { white-space: pre; overflow-wrap: normal; }
+}
+.wide-shot.diagram { background: #fff; }
+.how-fig { display: flex; align-items: center; justify-content: center; }
+.how-fig .wide-shot { width: 100%; height: auto; max-height: 100%; object-fit: contain; }
+#how .group > .grid { align-content: start; }
+/* the design gate asks body text to read at 7:1 (paddock's grey reads 5.3:1), and split columns to share a top */
+.feat p, .wide-copy p { color: #4a4a4a; }
+.wide-grid, .tap-grid { align-items: start; }
+@media (max-width: 639px) { .wide-grid .wide-shot { aspect-ratio: 4 / 5; object-fit: cover; object-position: top left; } }
+/* 404 */
+.notfound { font: 16px/1.5 var(--font-text); display: grid; place-items: center; min-height: 100vh; margin: 0; }

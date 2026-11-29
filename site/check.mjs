@@ -2,8 +2,9 @@
 //  - every local file the pages name exists (src, href, CSS url(), JS imports);
 //  - every #anchor the page links to has an element with that id;
 //  - the page is indexable and carries its canonical, description, Open Graph and Twitter tags for https://gitgate.ailio.dev;
-//  - robots.txt and sitemap.xml name the same origin, and share.png is a real PNG;
-//  - the CSP in _headers allows exactly the page's inline, executable scripts (none today), and nothing external.
+//  - robots.txt and sitemap.xml name the same origin, and share.jpg is a 1200x630 JPEG;
+//  - the CSP in _headers allows exactly the page's inline, executable scripts (one today), and nothing external;
+//  - no page carries a style="" attribute or a <style> block (the CSP's style-src is 'self' only).
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -41,13 +42,21 @@ if ((html.match(/<h1[\s>]/g) ?? []).length !== 1) problems.push('index.html need
 for (const p of ['og:title', 'og:description', 'og:type', 'og:url', 'og:image']) if (!meta('property', p)) problems.push(`index.html needs <meta property="${p}">`);
 for (const p of ['twitter:card', 'twitter:image']) if (!meta('name', p)) problems.push(`index.html needs <meta name="${p}">`);
 if (meta('property', 'og:url') !== `${ORIGIN}/`) problems.push(`og:url must be ${ORIGIN}/`);
-if (meta('property', 'og:image') !== `${ORIGIN}/share.png`) problems.push(`og:image must be ${ORIGIN}/share.png`);
+if (meta('property', 'og:image') !== `${ORIGIN}/share.jpg`) problems.push(`og:image must be ${ORIGIN}/share.jpg`);
 for (const [, j] of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
   try { JSON.parse(j); } catch (e) { problems.push(`the JSON-LD block is not valid JSON: ${e.message}`); }
 }
 for (const [tag] of html.matchAll(/<img\b[^>]*>/g)) if (!/\balt=/.test(tag)) problems.push(`an <img> has no alt attribute: ${tag.slice(0, 60)}`);
-const png = readFileSync(join(root, 'share.png'));
-if (png.subarray(1, 4).toString() !== 'PNG' || png.readUInt32BE(16) !== 1200 || png.readUInt32BE(20) !== 630) problems.push('share.png must be a 1200x630 PNG');
+// share.jpg: a baseline or progressive JPEG whose frame header says 1200x630.
+const jpg = readFileSync(join(root, 'share.jpg'));
+let size = null;
+for (let i = 2; jpg[0] === 0xff && jpg[1] === 0xd8 && i + 9 < jpg.length && jpg[i] === 0xff; i += 2 + jpg.readUInt16BE(i + 2)) {
+  if (jpg[i + 1] >= 0xc0 && jpg[i + 1] <= 0xc2) { size = [jpg.readUInt16BE(i + 7), jpg.readUInt16BE(i + 5)]; break; }
+}
+if (!size || size[0] !== 1200 || size[1] !== 630) problems.push('share.jpg must be a 1200x630 JPEG');
+for (const page of ['index.html', '404.html']) {
+  if (/<style[\s>]|\sstyle="/.test(read(page))) problems.push(`${page} has inline CSS, which the CSP blocks; put it in css/page.css`);
+}
 if (!read('robots.txt').includes(`Sitemap: ${ORIGIN}/sitemap.xml`)) problems.push(`robots.txt must name ${ORIGIN}/sitemap.xml`);
 if (!read('sitemap.xml').includes(`<loc>${ORIGIN}/</loc>`)) problems.push(`sitemap.xml must list ${ORIGIN}/`);
 if (/Disallow:\s*\//.test(read('robots.txt'))) problems.push('robots.txt must not disallow the site');
@@ -57,7 +66,8 @@ const walk = (d) => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirect
 for (const file of walk(root).filter((f) => /\.(?:css|js)$/.test(f))) {
   const text = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   for (const [, u] of text.matchAll(/url\(\s*['"]?([^'")]+)/g)) {
-    if (local(u) && !u.startsWith('data:') && !existsSync(join(dirname(file), u.split(/[?#]/)[0]))) problems.push(`${relative(root, file)} names ${u}, which is missing`);
+    // url(%23id) is a fragment inside a data: SVG (the design kit's), not a file
+    if (local(u) && !u.startsWith('data:') && !/^%23/i.test(u) && !existsSync(join(dirname(file), u.split(/[?#]/)[0]))) problems.push(`${relative(root, file)} names ${u}, which is missing`);
   }
   if (/\.js$/.test(file) && /\b(?:fetch|XMLHttpRequest)\(\s*['"]https?:/.test(text)) problems.push(`${relative(root, file)} makes a cross-origin request; the CSP forbids it`);
 }
