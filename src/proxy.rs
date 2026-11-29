@@ -184,6 +184,8 @@ pub struct State {
     pub limiter: Limiter,
     /// The branch ownership ledger, when `GITGATE_UNMANAGED_BRANCH_OWNERSHIP` is on.
     pub ledger: Option<Ledger>,
+    /// Built-in TLS, when a certificate is configured.
+    pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
     defaults: Mutex<HashMap<String, (Option<String>, Instant)>>,
 }
 
@@ -199,6 +201,14 @@ impl State {
         let ledger = match (&cfg.state_dir, cfg.branch_ownership) {
             (Some(dir), true) => Some(Ledger::open(dir)?),
             _ => None,
+        };
+        let tls = match &cfg.tls {
+            Some((cert, key)) => {
+                let certs = crate::tls::Certs::open(cert.clone(), key.clone())?;
+                let acceptor = certs.acceptor()?;
+                Some((certs, acceptor))
+            }
+            None => None,
         };
         let client = crate::upstream::client();
         let api = Api {
@@ -265,6 +275,7 @@ impl State {
             audit,
             limiter: Limiter::default(),
             ledger,
+            tls,
             defaults: Mutex::new(HashMap::new()),
         })
     }

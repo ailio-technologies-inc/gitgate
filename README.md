@@ -90,8 +90,8 @@ GITGATE_UNMANAGED_FROM=10.0.0.0/8
 GITGATE_MANAGED_SECRET_FILE=/run/secrets/gitgate-managed   # people who need full access send this
 ```
 
-With nothing in the four access variables, nobody is admitted. gitgate has no TLS of its own: run it on a private network,
-behind a TLS proxy (Caddy, nginx, `tailscale serve`), or both.
+With nothing in the four access variables, nobody is admitted. Run gitgate on a private network, behind a TLS proxy (Caddy,
+nginx, `tailscale serve`), or give it a certificate itself (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`).
 
 Then point git at it, for one owner or for everything:
 
@@ -124,6 +124,7 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_UNMANAGED_REPOS`, `GITGATE_MANAGED_REPOS` | `owner/repo` globs each mode may reach |
 | `GITGATE_RATE_LIMIT` | requests a minute per caller |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
+| `GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE` | serve HTTPS itself (PEM; reloaded when the files change) |
 
 ## How it works
 
@@ -166,8 +167,7 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
   fine.
 - Force pushes are not refused (that needs the pack); use a GitHub ruleset on the agent namespace.
 - Git LFS is not proxied.
-- gitgate has no TLS or user accounts of its own: callers are told apart by address or by secret (per mode, or per named
-  caller).
+- gitgate has no user accounts of its own: callers are told apart by address or by secret (per mode, or per named caller).
 
 ## Benchmark
 

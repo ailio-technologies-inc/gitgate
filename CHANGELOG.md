@@ -35,6 +35,9 @@
 - **Per-caller rate limits** (`GITGATE_RATE_LIMIT`, `GITGATE_RATE_BURST`, per caller `rate_per_minute`): `429` with
   `Retry-After`.
 
+- **Built-in TLS** (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`): rustls, HTTP/2 by ALPN, certificate reloaded when the
+  files change, handshakes in each connection's own task.
+
 ### Breaking
 
 - **Unmanaged mode refuses branch deletes by default.** `GITGATE_UNMANAGED_ALLOW_DELETES` now defaults to `false` (it was

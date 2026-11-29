@@ -175,6 +175,8 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// Unmanaged pushes may update only branches their caller created through gitgate (needs `state_dir`).
     pub branch_ownership: bool,
+    /// Built-in TLS: a PEM certificate chain and its key.
+    pub tls: Option<(PathBuf, PathBuf)>,
     /// The user agent sent upstream when the caller's is not git's own.
     pub user_agent: String,
     pub max_command_bytes: usize,
@@ -206,6 +208,7 @@ impl Default for Config {
             rate_burst: 0,
             state_dir: None,
             branch_ownership: false,
+            tls: None,
             user_agent: BROWSER_UA.into(),
             max_command_bytes: 1024 * 1024,
             upstream_timeout: Duration::from_secs(600),
@@ -423,6 +426,11 @@ impl Config {
             rate_burst: num("GITGATE_RATE_BURST", 0)?,
             state_dir,
             branch_ownership,
+            tls: match (var("GITGATE_TLS_CERT_FILE"), var("GITGATE_TLS_KEY_FILE")) {
+                (Some(c), Some(k)) => Some((c.into(), k.into())),
+                (None, None) => None,
+                _ => bail!("GITGATE_TLS_CERT_FILE and GITGATE_TLS_KEY_FILE go together"),
+            },
             user_agent: var("GITGATE_USER_AGENT").unwrap_or_else(|| BROWSER_UA.into()),
             max_command_bytes: num("GITGATE_MAX_COMMAND_BYTES", 1024 * 1024)?,
             upstream_timeout: Duration::from_secs(num("GITGATE_UPSTREAM_TIMEOUT_SECS", 600)?),

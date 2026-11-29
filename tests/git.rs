@@ -1051,3 +1051,52 @@ async fn branch_ownership_lets_an_agent_update_only_branches_it_created() {
     let (ok, err) = w.push(&b, &["HEAD:shared"]).await;
     assert!(ok, "free again: {err}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gitgate_can_serve_tls_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = (dir.path().join("c.pem"), dir.path().join("k.pem"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=gitgate-test",
+        ])
+        .args(["-addext", "subjectAltName=IP:127.0.0.1"])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !made {
+        return;
+    }
+    let w = World::new(|c| c.tls = Some((cert.clone(), key.clone()))).await;
+    let url = w.url("unmanaged").replace("http://", "https://");
+    let ca = format!("http.sslCAInfo={}", cert.display());
+    let work = tempfile::tempdir().unwrap();
+    let (ok, err) = git(work.path(), &["-c", &ca, "clone", "-q", &url, "."]).await;
+    assert!(ok, "{err}");
+    assert!(
+        git(work.path(), &["commit", "-q", "--allow-empty", "-m", "tls"])
+            .await
+            .0
+    );
+    let (ok, err) = git(
+        work.path(),
+        &["-c", &ca, "push", "-q", "origin", "HEAD:over-tls"],
+    )
+    .await;
+    assert!(ok, "{err}");
+    assert!(w.head("over-tls").await.is_some());
+    let (ok, _) = git(work.path(), &["ls-remote", &w.url("unmanaged")]).await;
+    assert!(!ok, "plain HTTP is not served on a TLS listener");
+}

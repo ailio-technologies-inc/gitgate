@@ -84,8 +84,8 @@ a caller to managed also admits it to unmanaged; nothing admits an unmanaged cal
 | `GITGATE_TRUSTED_PROXIES` | Addresses or CIDRs of proxies in front of gitgate. The caller's address is then the last `X-Forwarded-For` hop that is not one of them; from anyone else the header is ignored. |
 
 With none of the four access settings, nobody is admitted: gitgate starts, logs a warning, and answers every git request with
-`401`. Secrets are compared without short-circuiting. gitgate has no TLS of its own: run it on a private network, behind a TLS
-proxy (Caddy, nginx, `tailscale serve`), or both.
+`401`. Secrets are compared without short-circuiting. Run gitgate on a private network, behind a TLS proxy (Caddy, nginx, `tailscale serve`), or with its own certificate (see
+[TLS](#tls)).
 
 ## Named callers
 
@@ -254,6 +254,18 @@ Every push, accepted or not, produces one JSON record. It goes to the log under 
   `gitgate_audit_dropped_total`.
 - A managed push is recorded too. Its commands are read (not checked) on the way through; one gitgate cannot read (a
   compressed or signed push) is forwarded with no per-ref detail.
+
+## TLS
+
+| Variable | Meaning |
+| --- | --- |
+| `GITGATE_TLS_CERT_FILE` | A PEM certificate chain (the server's certificate first). With it, gitgate serves only HTTPS on `GITGATE_LISTEN`. |
+| `GITGATE_TLS_KEY_FILE` | Its PEM private key (PKCS#8, PKCS#1 or SEC1). Both or neither. |
+
+TLS 1.2 and 1.3 (rustls), HTTP/2 and HTTP/1.1 by ALPN. The files are read again when either changes (checked once a minute)
+and on `SIGHUP`, so a renewed certificate is used without a restart; a pair that fails to load (for example half-written)
+leaves the previous one in service and is logged. A key that does not belong to the certificate stops gitgate at start.
+Clients need to trust the certificate as usual: `git -c http.sslCAInfo=ca.pem`, or the system store.
 
 ## Tuning and logs
 
