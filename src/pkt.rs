@@ -41,6 +41,9 @@ fn is_oid(s: &str) -> bool {
 }
 
 /// Reads the command section at the start of a receive-pack request body.
+///
+/// `shallow <oid>` lines before the first command (a push from a shallow clone, e.g. `git clone --depth 1`) are accepted
+/// and passed on unchanged: they name the clone's boundary commits and update no ref.
 pub fn read_commands(buf: &[u8]) -> Commands {
     let mut commands = Vec::new();
     let mut capabilities = Vec::new();
@@ -73,10 +76,13 @@ pub fn read_commands(buf: &[u8]) -> Commands {
         };
         at += len;
         line = line.strip_suffix('\n').unwrap_or(line);
-        if commands.is_empty() {
-            if line.starts_with("shallow ") {
-                return Commands::Invalid("a shallow push".into());
+        if let Some(oid) = line.strip_prefix("shallow ") {
+            if !commands.is_empty() || !is_oid(oid) {
+                return Commands::Invalid("a shallow line out of place".into());
             }
+            continue;
+        }
+        if commands.is_empty() {
             if line.starts_with("push-cert") {
                 return Commands::Invalid("a signed push".into());
             }
@@ -108,6 +114,61 @@ pub fn read_commands(buf: &[u8]) -> Commands {
     }
 }
 
+/// Which deletes an unmanaged push may make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletes {
+    /// None (the default).
+    No,
+    /// Any branch that is not protected.
+    Yes,
+    /// Only the caller's own branches: in its `{caller}` namespace, or claimed by it in the ownership ledger.
+    Own,
+}
+
+/// A rule gitgate applies; the newer ones can run in report-only mode (`GITGATE_POLICY_EVALUATE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rule {
+    Tags,
+    Protected,
+    Refs,
+    Branches,
+    Deletes,
+    Ownership,
+    Repos,
+    ReadOnly,
+    Rate,
+}
+
+impl Rule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rule::Tags => "tags",
+            Rule::Protected => "protected",
+            Rule::Refs => "refs",
+            Rule::Branches => "branches",
+            Rule::Deletes => "deletes",
+            Rule::Ownership => "ownership",
+            Rule::Repos => "repos",
+            Rule::ReadOnly => "read_only",
+            Rule::Rate => "rate",
+        }
+    }
+
+    /// The rules that may be put in report-only mode: the ones added after the first release, so they can be rolled out
+    /// without breaking running agents.
+    pub fn parse_evaluable(s: &str) -> Option<Rule> {
+        Some(match s {
+            "branches" => Rule::Branches,
+            "deletes" => Rule::Deletes,
+            "ownership" => Rule::Ownership,
+            "repos" => Rule::Repos,
+            "read_only" => Rule::ReadOnly,
+            "rate" => Rule::Rate,
+            _ => return None,
+        })
+    }
+}
+
 /// What unmanaged mode refuses.
 #[derive(Debug, Clone)]
 pub struct Policy {
@@ -117,8 +178,15 @@ pub struct Policy {
     pub protect_default_branch: bool,
     /// Allow tags (by default a tag is refused: it cuts a release).
     pub allow_tags: bool,
-    /// Allow deleting ordinary branches.
-    pub allow_deletes: bool,
+    /// Which branch deletes are allowed.
+    pub deletes: Deletes,
+    /// If not empty, the only branches an unmanaged push may write (`{caller}` expands to the caller's name). A caller's
+    /// own `branches` replace these.
+    pub branches: Vec<String>,
+    /// Refuse every unmanaged push (fetches still work).
+    pub read_only: bool,
+    /// Rules that log and count what they would refuse, without refusing.
+    pub evaluate: Vec<Rule>,
 }
 
 impl Default for Policy {
@@ -129,8 +197,17 @@ impl Default for Policy {
                 .to_vec(),
             protect_default_branch: true,
             allow_tags: false,
-            allow_deletes: true,
+            deletes: Deletes::No,
+            branches: vec![],
+            read_only: false,
+            evaluate: vec![],
         }
+    }
+}
+
+impl Policy {
+    pub fn enforces(&self, rule: Rule) -> bool {
+        !self.evaluate.contains(&rule)
     }
 }
 
@@ -157,40 +234,118 @@ pub fn glob(pattern: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == b'*')
 }
 
-/// The refused refs of an unmanaged push and why; empty when every command may land.
+/// One ref gitgate refuses (or, for a rule in report-only mode, would refuse).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reference: String,
+    pub why: String,
+    pub rule: Rule,
+}
+
+/// Who is pushing, as the unmanaged rules see it.
+pub struct Pusher<'a> {
+    pub caller: &'a str,
+    /// The branch allowlist that applies (the caller's own, else the mode's), `{caller}` not yet expanded.
+    pub branches: &'a [String],
+    /// Whether the ownership ledger names this caller as the branch's owner.
+    pub owns: &'a (dyn Fn(&str) -> bool + Sync),
+}
+
+impl Pusher<'_> {
+    fn patterns(&self) -> impl Iterator<Item = (String, bool)> + '_ {
+        self.branches
+            .iter()
+            .map(|p| (p.replace("{caller}", self.caller), p.contains("{caller}")))
+    }
+
+    /// Whether the branch is in this caller's own namespace (an allowlist pattern naming `{caller}`).
+    pub fn in_namespace(&self, branch: &str) -> bool {
+        self.patterns().any(|(p, own)| own && glob(&p, branch))
+    }
+}
+
+/// The refs of an unmanaged push gitgate refuses and why, by rule; empty when every command may land. Rules in
+/// report-only mode are included too: the caller decides what to enforce with [`Policy::enforces`].
 pub fn refusals(
     commands: &[Command],
     default_branch: Option<&str>,
     policy: &Policy,
-) -> Vec<(String, String)> {
+    who: &Pusher,
+) -> Vec<Refusal> {
     let mut out = Vec::new();
     for c in commands {
         let r = &c.reference;
-        let why = if let Some(_tag) = r.strip_prefix("refs/tags/") {
-            (!policy.allow_tags).then(|| {
-                "unmanaged: no tags (a tag cuts a release; ask an operator to tag, or use managed mode)"
-                    .to_string()
+        let mut refuse = |rule: Rule, why: String| {
+            out.push(Refusal {
+                reference: r.clone(),
+                why,
+                rule,
             })
-        } else if let Some(branch) = r.strip_prefix("refs/heads/") {
-            if (policy.protect_default_branch && Some(branch) == default_branch)
-                || policy.protected.iter().any(|p| glob(p, branch))
-            {
-                Some(format!(
-                    "unmanaged: {branch} is protected; push a branch of your own and open a pull request"
-                ))
-            } else if c.is_delete() && !policy.allow_deletes {
-                Some("unmanaged: no deletes; ask an operator to delete the branch".to_string())
-            } else {
-                None
-            }
-        } else {
-            Some(
-                "unmanaged: branches under refs/heads/ only; push to refs/heads/<branch>"
-                    .to_string(),
-            )
         };
-        if let Some(w) = why {
-            out.push((r.clone(), w));
+        if policy.read_only {
+            refuse(
+                Rule::ReadOnly,
+                "unmanaged: pushes are switched off for now (read-only); ask an operator".into(),
+            );
+            continue;
+        }
+        if r.starts_with("refs/tags/") {
+            if !policy.allow_tags {
+                refuse(
+                    Rule::Tags,
+                    "unmanaged: no tags (a tag cuts a release; ask an operator to tag, or use managed mode)".into(),
+                );
+            }
+            continue;
+        }
+        let Some(branch) = r.strip_prefix("refs/heads/") else {
+            refuse(
+                Rule::Refs,
+                "unmanaged: branches under refs/heads/ only; push to refs/heads/<branch>".into(),
+            );
+            continue;
+        };
+        if (policy.protect_default_branch && Some(branch) == default_branch)
+            || policy.protected.iter().any(|p| glob(p, branch))
+        {
+            refuse(
+                Rule::Protected,
+                format!(
+                    "unmanaged: {branch} is protected; push a branch of your own and open a pull request"
+                ),
+            );
+            continue;
+        }
+        if !who.branches.is_empty() && !who.patterns().any(|(p, _)| glob(&p, branch)) {
+            let allowed: Vec<String> = who.patterns().map(|(p, _)| p).collect();
+            let example = allowed
+                .first()
+                .map(|p| p.replace('*', "<topic>"))
+                .unwrap_or_default();
+            refuse(
+                Rule::Branches,
+                format!(
+                    "unmanaged: {} may push only branches matching {}; push to e.g. {example}",
+                    who.caller,
+                    allowed.join(", ")
+                ),
+            );
+            continue;
+        }
+        if c.is_delete() {
+            let allowed = match policy.deletes {
+                Deletes::Yes => true,
+                Deletes::No => false,
+                Deletes::Own => who.in_namespace(branch) || (who.owns)(branch),
+            };
+            if !allowed {
+                let why = if policy.deletes == Deletes::Own {
+                    "unmanaged: only your own branches may be deleted; ask an operator to delete this one"
+                } else {
+                    "unmanaged: no deletes; ask an operator to delete the branch"
+                };
+                refuse(Rule::Deletes, why.into());
+            }
         }
     }
     out
@@ -207,15 +362,15 @@ pub fn pkt(data: &[u8]) -> Vec<u8> {
 pub fn refusal_report(
     commands: &[Command],
     capabilities: &[String],
-    refused: &[(String, String)],
+    refused: &[Refusal],
     banner: &str,
 ) -> Vec<u8> {
     let mut report = pkt(b"unpack ok\n");
     for c in commands {
         let why = refused
             .iter()
-            .find(|(r, _)| r == &c.reference)
-            .map(|(_, w)| w.as_str())
+            .find(|f| f.reference == c.reference)
+            .map(|f| f.why.as_str())
             .unwrap_or("another ref in this push is refused; push the allowed refs on their own");
         report.extend(pkt(format!("ng {} {}\n", c.reference, why).as_bytes()));
     }
@@ -297,7 +452,11 @@ mod tests {
         for b in [
             b"zzzz".to_vec(),
             b"0001".to_vec(),
-            body(&[format!("shallow {A}")]),
+            body(&[
+                format!("{A} {B} refs/heads/x\0report-status"),
+                format!("shallow {A}"),
+            ]),
+            body(&["shallow nope".into()]),
             body(&["push-cert\0x".into()]),
             body(&["junk".into()]),
         ] {
@@ -310,27 +469,69 @@ mod tests {
     }
 
     #[test]
-    fn policy() {
-        let p = Policy::default();
-        let cmd = |r: &str, new: &str| Command {
+    fn reads_a_shallow_push() {
+        let b = body(&[
+            format!("shallow {A}"),
+            format!("shallow {B}"),
+            format!("{A} {B} refs/heads/x\0report-status"),
+        ]);
+        let Commands::Complete {
+            commands,
+            capabilities,
+            ..
+        } = read_commands(&b)
+        else {
+            panic!()
+        };
+        assert_eq!(commands.len(), 1);
+        assert_eq!(capabilities, ["report-status"]);
+    }
+
+    fn cmd(r: &str, new: &str) -> Command {
+        Command {
             old: A.into(),
             new: new.into(),
             reference: r.into(),
+        }
+    }
+
+    fn check(
+        p: &Policy,
+        caller: &str,
+        branches: &[&str],
+        owned: &[&str],
+        r: &str,
+        new: &str,
+    ) -> Option<Rule> {
+        let branches: Vec<String> = branches.iter().map(|s| s.to_string()).collect();
+        let owns = |b: &str| owned.contains(&b);
+        let who = Pusher {
+            caller,
+            branches: &branches,
+            owns: &owns,
         };
-        let refused = |r: &str| !refusals(&[cmd(r, B)], Some("trunk"), &p).is_empty();
-        for r in [
-            "refs/heads/main",
-            "refs/heads/master",
-            "refs/heads/trunk",
-            "refs/heads/release/1.2",
-            "refs/heads/releases/x",
-            "refs/heads/production",
-            "refs/tags/v1",
-            "refs/notes/x",
-            "refs/pull/1/head",
-            "HEAD",
+        refusals(&[cmd(r, new)], Some("trunk"), p, &who)
+            .first()
+            .map(|f| f.rule)
+    }
+
+    #[test]
+    fn policy() {
+        let p = Policy::default();
+        let refused = |r: &str| check(&p, "a", &[], &[], r, B);
+        for (r, rule) in [
+            ("refs/heads/main", Rule::Protected),
+            ("refs/heads/master", Rule::Protected),
+            ("refs/heads/trunk", Rule::Protected),
+            ("refs/heads/release/1.2", Rule::Protected),
+            ("refs/heads/releases/x", Rule::Protected),
+            ("refs/heads/production", Rule::Protected),
+            ("refs/tags/v1", Rule::Tags),
+            ("refs/notes/x", Rule::Refs),
+            ("refs/pull/1/head", Rule::Refs),
+            ("HEAD", Rule::Refs),
         ] {
-            assert!(refused(r), "{r}");
+            assert_eq!(refused(r), Some(rule), "{r}");
         }
         for r in [
             "refs/heads/feature",
@@ -338,30 +539,87 @@ mod tests {
             "refs/heads/mainline",
             "refs/heads/my-release/x",
         ] {
-            assert!(!refused(r), "{r}");
+            assert_eq!(refused(r), None, "{r}");
         }
-        assert!(refusals(&[cmd("refs/heads/feature", Z)], None, &p).is_empty());
-        assert!(
-            !refusals(
-                &[cmd("refs/heads/feature", Z)],
-                None,
-                &Policy {
-                    allow_deletes: false,
-                    ..p.clone()
-                }
-            )
-            .is_empty()
+        assert_eq!(
+            check(&p, "a", &[], &[], "refs/heads/feature", Z),
+            Some(Rule::Deletes),
+            "no deletes by default"
         );
+        let yes = Policy {
+            deletes: Deletes::Yes,
+            ..p.clone()
+        };
+        assert_eq!(check(&yes, "a", &[], &[], "refs/heads/feature", Z), None);
+        assert_eq!(
+            check(&yes, "a", &[], &[], "refs/heads/main", Z),
+            Some(Rule::Protected)
+        );
+        let tags = Policy {
+            allow_tags: true,
+            ..p.clone()
+        };
+        assert_eq!(check(&tags, "a", &[], &[], "refs/tags/v1", B), None);
+        let ro = Policy {
+            read_only: true,
+            ..p.clone()
+        };
+        assert_eq!(
+            check(&ro, "a", &[], &[], "refs/heads/feature", B),
+            Some(Rule::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn branch_allowlist_and_own_deletes() {
+        let p = Policy {
+            deletes: Deletes::Own,
+            ..Policy::default()
+        };
+        let ns = ["agent/{caller}/*", "scratch/*"];
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/agent/a7/fix", B),
+            None
+        );
+        assert_eq!(check(&p, "a7", &ns, &[], "refs/heads/scratch/x", B), None);
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/agent/a8/fix", B),
+            Some(Rule::Branches)
+        );
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/feature", B),
+            Some(Rule::Branches)
+        );
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/main", B),
+            Some(Rule::Protected),
+            "protected still wins"
+        );
+        // Deletes: in its own namespace, or a branch the ledger says it owns.
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/agent/a7/fix", Z),
+            None
+        );
+        assert_eq!(
+            check(&p, "a7", &ns, &[], "refs/heads/scratch/x", Z),
+            Some(Rule::Deletes)
+        );
+        assert_eq!(
+            check(&p, "a7", &ns, &["scratch/x"], "refs/heads/scratch/x", Z),
+            None
+        );
+        let branches = ["agent/{caller}/*".to_string()];
+        let who = Pusher {
+            caller: "a7",
+            branches: &branches,
+            owns: &|_| false,
+        };
+        let r = refusals(&[cmd("refs/heads/x", B)], None, &p, &who);
         assert!(
-            refusals(
-                &[cmd("refs/tags/v1", B)],
-                None,
-                &Policy {
-                    allow_tags: true,
-                    ..p
-                }
-            )
-            .is_empty()
+            r[0].why
+                .contains("matching agent/a7/*; push to e.g. agent/a7/<topic>"),
+            "{}",
+            r[0].why
         );
     }
 
