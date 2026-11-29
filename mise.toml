@@ -1,0 +1,37 @@
+# mise (https://mise.jdx.dev): `mise install` sets up the toolchain, `mise run <task>` runs the tasks below (`mise tasks` lists them).
+[tools]
+rust = { version = "1.96", components = "clippy,rustfmt" }
+
+[env]
+_.file = ".env"
+
+[tasks.dev]
+description = "Run gitgate with .env, rebuilt on change"
+run = "cargo run"
+
+[tasks.setup]
+description = "Create .env from the example"
+run = "test -f .env || cp .env.example .env"
+
+[tasks.test]
+description = "Unit and real-git end-to-end tests"
+run = "cargo test"
+
+[tasks.lint]
+description = "fmt check and clippy, warnings as errors"
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings"]
+
+[tasks.fmt]
+run = "cargo fmt"
+
+[tasks.check]
+description = "Everything CI runs"
+depends = ["lint", "test"]
+
+[tasks.release]
+description = "Optimized binary in target/release/gitgate"
+run = "cargo build --release"
+
+[tasks.docker]
+description = "Build the container image"
+run = "docker build -t gitgate ."
