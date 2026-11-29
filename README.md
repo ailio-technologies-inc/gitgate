@@ -46,6 +46,9 @@ with git's own report. A URL that names no mode gets `GITGATE_DEFAULT_MODE` (unm
 - **One credential, many machines.** Nothing to log in on each box, nothing to leak from it, rotated in one place.
 - **A hard line for automation** that branch protection alone does not draw: agents push branches, people merge. The refusal
   happens at the gate, in git's own `remote rejected` report, so tools and people see why.
+- **Every push attributed.** Give each agent its own name and secret in a callers file: logs, metrics and a JSON audit record
+  per push say who pushed what, and what GitHub actually did with each ref (GitHub answers `200` to a push it rejects ref by
+  ref; gitgate reads the report as it streams by).
 - **Fast.** Async Rust (tokio, hyper). Bodies stream in both directions with no buffering, except an unmanaged push's command
   section (a few hundred bytes). Connections upstream are pooled and keep-alive, and HTTP/2 when the upstream offers it.
   In the repository's own clone benchmark (see [Benchmark](#benchmark)) cloning through gitgate took the same time as
@@ -112,6 +115,8 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 | `GITGATE_OWNERS` | the orgs or users served (empty: any the credential reaches) |
 | `GITGATE_MANAGED_FROM`, `GITGATE_MANAGED_SECRET` | who may use managed: addresses/CIDRs, or a secret sent as a Basic password or Bearer token |
 | `GITGATE_UNMANAGED_FROM`, `GITGATE_UNMANAGED_SECRET` | the same for unmanaged (whatever admits managed admits unmanaged too) |
+| `GITGATE_CALLERS_FILE` | named callers: one identity per agent, by secret hash and/or address, with its own modes and scope |
+| `GITGATE_AUDIT_FILE`, `GITGATE_AUDIT_WEBHOOK` | where the per-push JSON audit records go, besides the log |
 | `GITGATE_TRUSTED_PROXIES` | proxies whose `X-Forwarded-For` is believed |
 | `GITGATE_PROTECTED_BRANCHES` | unmanaged's protected branch patterns (`*` matches anything) |
 | `GITGATE_UPSTREAM`, `GITGATE_API` | GitHub Enterprise Server instead of github.com |
@@ -121,8 +126,12 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
 - **Routing.** `GET .../info/refs?service=git-upload-pack|git-receive-pack` and `POST .../git-upload-pack|git-receive-pack`
   are the only requests served. The owner must be in `GITGATE_OWNERS` when that is set. No GitHub API, LFS or web pages are
   proxied.
-- **Admission.** A caller is admitted to a mode by its address (or, behind a trusted proxy, its `X-Forwarded-For` hop) or by
-  the mode's secret. A caller that is not gets `401` and git's prompt for a password.
+- **Admission.** A caller is identified by its secret (a Basic password or Bearer token, matched against SHA-256 hashes) or its
+  address (or, behind a trusted proxy, its `X-Forwarded-For` hop): a named caller from `GITGATE_CALLERS_FILE`, or the mode-wide
+  `managed`/`unmanaged` settings. An unknown caller gets `401` and git's prompt for a password; a known one outside its modes
+  gets `403`.
+- **Outcome.** A push's response streams back untouched while gitgate reads git's report-status from a copy (plain or
+  side-band), so the log, `/metrics` and the audit record carry each ref's real `ok`/`ng`.
 - **Policy.** In unmanaged mode, gitgate reads a push's pkt-line commands (`<old> <new> <ref>`, up to the flush packet)
   before sending anything upstream, asks the upstream for the repository's default branch (cached for 10 minutes), and
   either refuses the whole push with a `report-status` git prints per ref, or streams the bytes it read followed by the rest
@@ -150,7 +159,8 @@ their defaults and [docs/configuration.md](docs/configuration.md) explains each.
   replacement for the first.
 - Signed (`push-cert`), shallow and compressed pushes are refused in unmanaged mode: gitgate would not read them.
 - Git LFS is not proxied.
-- gitgate has no TLS or user accounts of its own: callers are told apart by address or by a shared secret per mode.
+- gitgate has no TLS or user accounts of its own: callers are told apart by address or by secret (per mode, or per named
+  caller).
 
 ## Benchmark
 

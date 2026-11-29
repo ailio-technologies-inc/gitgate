@@ -58,6 +58,43 @@ With none of the four access settings, nobody is admitted: gitgate starts, logs 
 `401`. Secrets are compared without short-circuiting. gitgate has no TLS of its own: run it on a private network, behind a TLS
 proxy (Caddy, nginx, `tailscale serve`), or both.
 
+## Named callers
+
+The mode-wide settings above make every caller of a mode the same principal. A **callers file** gives each agent or machine
+its own name instead, so the log, the metrics and the audit log say who pushed, one leaked secret is revoked alone, and policy
+can differ per caller.
+
+| Variable | Meaning |
+| --- | --- |
+| `GITGATE_CALLERS_FILE` | A TOML file of `[[caller]]` tables. Read at start. |
+
+```toml
+[[caller]]
+name = "agent-7"                          # letters, digits, - _ . (at most 64); in logs, metrics, the audit log
+secret_sha256 = "9f86d08...0a08"          # sha256 of the secret it sends: printf %s "$SECRET" | sha256sum
+modes = ["unmanaged"]                     # add "managed" for full access; unmanaged is always allowed
+
+[[caller]]
+name = "build-box"
+from = ["10.1.0.0/16"]                    # identified by address alone (no secret)
+modes = ["managed"]
+
+[[caller]]
+name = "laptop-ci"
+secret_sha256 = "..."
+from = ["192.168.4.20"]                   # with a secret too: both must match
+revoked = true                            # refused from now on, without deleting the entry
+```
+
+- A caller presenting a secret is the caller whose `secret_sha256` matches it; if that caller lists `from`, the address must
+  match too. Otherwise the first caller without a secret whose `from` holds the address is used. A secret that matches nobody
+  is ignored (as before named callers, an admitted address needs no secret).
+- The file holds hashes, never secrets, so it is not itself a credential. Make secrets long and random (for example
+  `openssl rand -hex 32`); a single SHA-256 is enough for random secrets, not for passwords.
+- The mode-wide settings keep working: they stand for callers named `managed` and `unmanaged`.
+- A caller that is known but may not use managed mode gets `403` with a line saying to use `/unmanaged/`; an unknown caller
+  gets `401` and git's password prompt, with a line naming the address gitgate saw.
+
 ## The unmanaged policy
 
 An unmanaged push is read up to its command section (a few hundred bytes) before a byte goes upstream. It is refused whole, with
@@ -81,6 +118,38 @@ If the default branch cannot be learned, the push is refused rather than allowed
 Also refused in unmanaged mode, because gitgate would not read them: a compressed push body, a signed push (`push-cert`), a
 shallow push, and a command section over `GITGATE_MAX_COMMAND_BYTES`.
 
+## The audit log
+
+Every push, accepted or not, produces one JSON record. It goes to the log under the target `gitgate::audit` (so
+`GITGATE_LOG=gitgate::audit=info` shows only these), and optionally to a file and a webhook.
+
+| Variable | Meaning |
+| --- | --- |
+| `GITGATE_AUDIT_FILE` | Append each record as a line (JSON lines). The file is opened in append mode and reopened after an error. |
+| `GITGATE_AUDIT_WEBHOOK` | POST each record (`application/json`) to this URL, retried three times with backoff. |
+| `GITGATE_AUDIT_WEBHOOK_SECRET` / `_FILE` | Sign each POST: `X-Gitgate-Signature-256: sha256=<HMAC-SHA256 of the body>`, as GitHub signs its webhooks. |
+
+```json
+{"time":"2026-11-29T10:04:05.123Z","request_id":"9c2e41f07a1b3d55","caller":"agent-7","ip":"10.0.3.7",
+ "mode":"unmanaged","repo":"acme/web","decision":"forwarded","outcome":"partial","status":200,"unpack":"ok",
+ "refs":[{"ref":"refs/heads/agent/agent-7/fix","old":"0000...","new":"4b1c...","decision":"forwarded","upstream":"ok"},
+         {"ref":"refs/heads/hotfix","old":"9a0e...","new":"4b1c...","decision":"forwarded","upstream":"ng",
+          "upstream_reason":"protected branch hook declined"}],
+ "bytes_up":18211,"bytes_down":164,"ms":412}
+```
+
+- `decision` is gitgate's: `forwarded`, or `refused` before a byte went upstream (then `reason` and each ref's `reason` say
+  why).
+- `outcome` is what became of the push: `accepted` (every ref `ok`), `partial`, `rejected` (no ref landed, or the pack did not
+  unpack), `refused` (by gitgate) or `failed` (no report: the upstream failed, or the caller went away).
+- Each ref's `upstream` and `upstream_reason` are read from the upstream's own report-status (plain or side-band) as the
+  response streams to the caller: GitHub answers `200` to a push it rejects ref by ref (branch protection, rulesets, push
+  protection), so the HTTP status alone does not say whether anything landed.
+- Sinks never slow a push: records are queued, and a record a full queue cannot take is dropped and counted in
+  `gitgate_audit_dropped_total`.
+- A managed push is recorded too. Its commands are read (not checked) on the way through; one gitgate cannot read (a
+  compressed or signed push) is forwarded with no per-ref detail.
+
 ## Tuning and logs
 
 | Variable | Default | Meaning |
@@ -91,8 +160,10 @@ shallow push, and a command section over `GITGATE_MAX_COMMAND_BYTES`.
 | `GITGATE_LOG` | `info` | A `tracing` filter, e.g. `gitgate=debug`. |
 | `GITGATE_LOG_FORMAT` | `text` | `text` or `json`. |
 
-gitgate logs one line per git request (caller address, mode, owner, repository, service, upstream status, milliseconds), one per
-refused caller and one per refused push. It never logs a credential; at start it shows only the kind of credential in use.
+gitgate logs one line per git request (request id, caller name and address, mode, owner, repository, service, upstream
+status, milliseconds), one per refused caller, one per refused push and one per push the upstream did not fully accept. Each
+request carries an id: the caller's `X-Request-Id` when it is plain (letters, digits, `-_.`, at most 64), else a new one; it
+is returned in `X-Request-Id` and appears in the log and the audit record. It never logs a credential; at start it shows only the kind of credential in use.
 
 ## Endpoints
 
@@ -101,11 +172,29 @@ refused caller and one per refused push. It never logs a credential; at start it
 | `GET /<mode>/<owner>/<repo>.git/info/refs?service=git-upload-pack` or `git-receive-pack`, `POST .../git-upload-pack`, `POST .../git-receive-pack` | git. `<mode>/` is optional. Nothing else of GitHub is proxied. |
 | `GET /healthz` | `200 ok` while the process is up. Open to anyone who can reach the port. |
 | `GET /readyz` | `200 ready` when gitgate holds an upstream credential (for the first owner in `GITGATE_OWNERS`; with a GitHub App and no installation id, that is where the installation is looked up), else `503`. |
-| `GET /metrics` | Prometheus text: `gitgate_requests_total{mode}`, `gitgate_pushes_total{mode}`, `gitgate_refused_pushes_total`, `gitgate_refused_callers_total`, `gitgate_upstream_errors_total`. |
+| `GET /metrics` | Prometheus text, see [Metrics](#metrics). |
 
 `/healthz`, `/readyz` and `/metrics` are not admission-checked: keep gitgate off networks you do not trust.
 
-A repository the credential cannot reach is a `404`, or a `403` when GitHub says unauthorized, with a line saying so.
+A repository the credential cannot reach is a `404`, or a `403` when GitHub says unauthorized, with a line saying so. GitHub can
+refuse an installation token for a few seconds after it is minted; when a ref advertisement (`info/refs`) is refused with
+`401`/`404` within 30 seconds of a mint, gitgate asks again after 0.5, 1, 2 and 4 seconds, minting a new token once, before
+answering. A genuinely missing repository is therefore reported a few seconds late right after a mint, and never otherwise.
+
+## Metrics
+
+Counters (label values come from configuration or fixed sets, never from requests, so series stay bounded):
+
+| Metric | Labels | Counts |
+| --- | --- | --- |
+| `gitgate_requests_total` | `mode`, `caller` | git requests admitted |
+| `gitgate_pushes_total` | `mode`, `caller`, `outcome` | pushes: `accepted`, `partial`, `rejected` (by the upstream), `refused` (by gitgate), `failed` |
+| `gitgate_ref_updates_total` | `mode`, `outcome` | ref updates: `ok` / `ng` as the upstream reported them, `refused` by gitgate |
+| `gitgate_refused_pushes_total` | | pushes gitgate refused |
+| `gitgate_refused_callers_total` | `mode` | requests from callers not admitted to the mode (git's first, credential-less request of a secret-admitted caller counts too) |
+| `gitgate_upstream_errors_total` | | upstream requests that failed or timed out |
+| `gitgate_token_retries_total` | | ref advertisements asked again because a just-minted token was not honoured yet |
+| `gitgate_audit_dropped_total` | | audit records a full sink queue could not take |
 
 ## Pointing git at it
 

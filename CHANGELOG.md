@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Named callers** (`GITGATE_CALLERS_FILE`): one identity per agent or machine, recognised by a SHA-256 of its secret and/or
+  its address, with the modes it may use. Revoke one by removing it or setting `revoked = true`. The mode-wide `*_FROM` and
+  `*_SECRET` settings keep working as callers named `managed` and `unmanaged`. Caller names appear in logs, metrics and the
+  audit log.
+- **The real push outcome**: gitgate reads the upstream's report-status (plain or side-band) from a copy of the response as it
+  streams, so a ref GitHub rejects (branch protection, rulesets, push protection) is logged and counted as rejected instead of
+  as a `200`.
+- **Push audit log**: one JSON record per push (caller, address, mode, repository, each ref old -> new, gitgate's decision, the
+  upstream's per-ref result, bytes, duration, request id), in the log under `gitgate::audit` and optionally in
+  `GITGATE_AUDIT_FILE` and a signed `GITGATE_AUDIT_WEBHOOK`. Managed pushes are recorded too.
+- Request ids: `X-Request-Id` is accepted when plain, generated otherwise, returned, and logged.
+- Refusals say what to do instead, and a push refused because the default branch could not be learned is now refused in
+  git's own per-ref report rather than with a bare `503`.
+- A ref advertisement refused with `401`/`404` right after an installation token was minted is asked again (0.5, 1, 2, 4 s,
+  minting anew once), because GitHub can take a few seconds to honour a new token.
+
+### Changed
+
+- `/metrics`: `gitgate_requests_total` gains a `caller` label; `gitgate_pushes_total` gains `caller` and `outcome` labels;
+  `gitgate_refused_callers_total` gains `mode`. New: `gitgate_ref_updates_total`, `gitgate_token_retries_total`,
+  `gitgate_audit_dropped_total`. Every counter has `# HELP`/`# TYPE` lines.
+- A known caller asking for a mode it may not use gets `403` (not `401`).
+
 ## 0.1.0 (unreleased)
 
 The first release.
