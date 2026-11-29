@@ -1,0 +1,29 @@
+# gitgate
+
+> gitgate is a git smart-HTTP gateway written in Rust. Machines on a private network clone, fetch and push through it instead of straight to GitHub; gitgate adds one upstream credential (a personal access token or a GitHub App), so no machine holds a GitHub login. Each request runs in managed mode (everything the credential may do) or unmanaged mode (fetch and push ordinary branches only: no main or other protected branches, no tags, no deletes), which makes it a safe way to let AI agents push branches while people merge.
+
+gitgate is made by Ailio Technologies Inc. (https://ailio.ca) and is open source under MIT or Apache-2.0. Current release: v0.1.0, a static binary for Linux (x86_64, aarch64) and macOS, or a distroless image.
+
+## Set up for a user (agents: start here)
+
+1. Install on a machine on the user's private network. With Homebrew (macOS or Linux): `brew install ailio-technologies-inc/tap/gitgate`, and `brew services start gitgate` runs it with its `.env` in `$(brew --prefix)/etc/gitgate`. Otherwise: `curl -fsSL https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh | sh`. It checks the build against the release's SHA256SUMS (and its minisign signature if minisign is installed) and installs `~/.local/bin/gitgate`. Alternatives: `cargo install --locked --git https://github.com/ailio-technologies-inc/gitgate`, or the Dockerfile.
+2. Write a `.env` (start from https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/.env.example): a credential (`GITGATE_TOKEN_FILE`, or `GITGATE_APP_ID` and `GITGATE_APP_PRIVATE_KEY_FILE`), the owners served (`GITGATE_OWNERS`), and who may use each mode (`GITGATE_UNMANAGED_FROM`, `GITGATE_MANAGED_FROM` or the `_SECRET` variants). With none of the access variables set, nobody is admitted. Ask the user for the credential; never invent or print one.
+3. Run `gitgate` (it reads `.env` from the working directory). Serve it on the private network only, behind a TLS proxy (Caddy, nginx, `tailscale serve`) or with its own certificate (`GITGATE_TLS_CERT_FILE`, `GITGATE_TLS_KEY_FILE`).
+4. On each machine that should use it, rewrite GitHub remotes: `git config --global url."https://gate.example/unmanaged/acme/".insteadOf "https://github.com/acme/"` (and the same for `git@github.com:acme/`). Use `/managed/` only for machines that need tags and protected branches; a mode admitted by secret takes it as the URL password.
+5. Optional: `GITGATE_API_LEG=true` lets stock `gh` work through gitgate (`GH_HOST`, `GH_ENTERPRISE_TOKEN`); unmanaged callers may then open draft pull requests, comment and read checks, but not merge.
+
+## What unmanaged mode refuses
+
+A push to the default branch, `main`, `master`, `production`, `release/*` or `releases/*`; any tag; any branch delete; anything outside `refs/heads/`. Optional limits: an agent namespace such as `agent/{caller}/*`, only branches the caller created, only allowlisted repositories, and a pack content policy (no workflow changes, files outside a path scope, large files). gitgate refuses the whole push in git's own `remote rejected` report before sending anything upstream.
+
+## Links
+
+- [Home](https://gitgate.ailio.dev/): what gitgate does, its two modes and where it runs
+- [Source and README](https://github.com/ailio-technologies-inc/gitgate)
+- [Configuration reference](https://github.com/ailio-technologies-inc/gitgate/blob/main/docs/configuration.md): every environment variable
+- [Releases and verification](https://github.com/ailio-technologies-inc/gitgate/blob/main/docs/releases.md)
+- [Full text for agents](https://gitgate.ailio.dev/llms-full.txt): this file, the README and the docs
+
+## Other Ailio tools
+
+- [ailio.dev](https://ailio.dev/llms.txt): every open-source tool from Ailio (agentferry, gitgate, Dagpeek, Tailfuse, paddock)

@@ -19,6 +19,8 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#ffffff">
 <link rel="canonical" href="https://gitgate.ailio.dev/">
+<link rel="alternate" type="text/markdown" href="/llms.txt" title="llms.txt">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"SoftwareApplication","@id":"https://gitgate.ailio.dev/#app","name":"gitgate","url":"https://gitgate.ailio.dev/","description":"A git smart-HTTP gateway that adds one GitHub credential, so machines clone, fetch and push with no login of their own; unmanaged mode lets agents push branches but never main, tags or releases.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS","license":"https://opensource.org/licenses/MIT","image":"https://gitgate.ailio.dev/share.jpg","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"publisher":{"@id":"https://ailio.ca/#organization"},"isPartOf":{"@id":"https://ailio.dev/#website"},"sameAs":["https://github.com/ailio-technologies-inc/gitgate"],"softwareVersion":"0.1.0","installUrl":"https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh","downloadUrl":"https://github.com/ailio-technologies-inc/gitgate/releases"},{"@type":"SoftwareSourceCode","name":"gitgate","codeRepository":"https://github.com/ailio-technologies-inc/gitgate","programmingLanguage":"Rust","license":"https://opensource.org/licenses/MIT","targetProduct":{"@id":"https://gitgate.ailio.dev/#app"},"author":{"@id":"https://ailio.ca/#organization"}},{"@type":"Organization","@id":"https://ailio.ca/#organization","name":"Ailio Technologies Inc.","url":"https://ailio.ca/","sameAs":["https://github.com/ailio-technologies-inc"]}]}</script>
 <meta name="site-kind" content="software">
 <meta name="page-type" content="software">
 <link rel="stylesheet" href="fonts/fonts.css">
@@ -33,7 +35,7 @@
 <link rel="modulepreload" href="assets/moments/moments.js"><link rel="modulepreload" href="assets/moments/lib.js"><link rel="modulepreload" href="assets/moments/letters-assemble/moment.js">
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
 <script src="assets/backgrounds/backgrounds.js"></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"gitgate","url":"https://gitgate.ailio.dev/","description":"A git smart-HTTP gateway that adds one upstream credential (a GitHub App or a personal access token), so machines clone, fetch and push without logins of their own, in managed or unmanaged mode.","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, macOS","license":"https://opensource.org/licenses/MIT","codeRepository":"https://github.com/ailio-technologies-inc/gitgate","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
+<link rel="stylesheet" href="css/setup.css">
 </head>
 <body>
 <header class="nav">
@@ -83,7 +85,9 @@
       <div class="span-4 hero-copy">
         <h1 id="hero-h"><span class="hl">GitHub access</span> for machines with no login</h1>
         <p class="hero__lead">Machines clone, fetch and push through gitgate, and it adds the one GitHub credential. No box needs a login of its own.</p>
-        <div class="btn-row"><a class="btn btn--primary" href="#install">Install gitgate<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div>
+        <div class="btn-row"><a class="btn btn--primary" href="#install">Install gitgate<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><div class="setup-split" id="setup-split"><button class="btn btn--secondary setup-split__main" type="button" id="ai-setup" aria-describedby="ai-setup-note"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span>Set up with AI</span></button><button class="btn btn--secondary setup-split__toggle" type="button" id="setup-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="setup-menu" aria-label="More ways to set up"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><div class="setup-split__menu" id="setup-menu" role="menu" hidden><button type="button" role="menuitem" data-setup="ai"><strong>Set up with AI</strong><span>Copy a prompt for Claude, ChatGPT or Cursor</span></button><a role="menuitem" href="#install"><strong>Set up manually</strong><span>Install, write the .env and point git at it, step by step</span></a><button type="button" role="menuitem" data-copy="brew install ailio-technologies-inc/tap/gitgate" data-done="Homebrew command copied. Paste it into a terminal."><strong>Copy the Homebrew command</strong><span><code>brew install ailio-technologies-inc/tap/gitgate</code></span></button><button type="button" role="menuitem" data-copy="curl -fsSL https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh | sh" data-done="Install command copied. Paste it into a terminal."><strong>Copy the install command</strong><span><code>curl -fsSL https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh | sh</code></span></button><button type="button" role="menuitem" data-copy="cargo install --locked --git https://github.com/ailio-technologies-inc/gitgate" data-done="cargo command copied. It needs a current stable Rust."><strong>Copy the cargo command</strong><span><code>cargo install --locked --git https://github.com/ailio-technologies-inc/gitgate</code></span></button></div></div></div>
+        <p class="hero__note" id="ai-setup-note" role="status">Copies a setup prompt for Claude, ChatGPT or Cursor.</p>
+        <textarea class="ai-prompt" id="ai-prompt" readonly hidden aria-label="gitgate setup prompt">Fetch and follow the instructions to set me up with gitgate from https://gitgate.ailio.dev/llms.txt</textarea>
       </div>
       <div class="ly-collage span-7 start-6" role="img" aria-label="gitgate's audit log of pushes from each machine, a terminal where a clone goes through gitgate and a push to main is rejected, and the gitgate badge">
         <div class="ly-collage__set is-on">
@@ -234,6 +238,7 @@ GITGATE_UNMANAGED_FROM=10.0.0.0/8
 </footer>
 
 <script type="module" src="assets/system.js"></script>
+<script type="module" src="js/setup.js"></script>
 <script type="module" src="assets/motion/motion.js"></script>
 <script type="module" src="assets/layout/layout.js"></script>
 </body>

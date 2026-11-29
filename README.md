@@ -68,6 +68,8 @@ before sending anything upstream and refuses the whole push with git's own repor
 ## Install
 
 ```sh
+brew install ailio-technologies-inc/tap/gitgate
+# or the install script:
 curl -fsSL https://raw.githubusercontent.com/ailio-technologies-inc/gitgate/main/install.sh | sh
 # or, with a current stable Rust:
 cargo install --locked --git https://github.com/ailio-technologies-inc/gitgate
@@ -78,7 +80,8 @@ docker build -t gitgate https://github.com/ailio-technologies-inc/gitgate.git &&
 The script picks the release build for the machine (Linux x86_64 or aarch64, static musl; macOS Apple silicon or Intel),
 checks its SHA-256 against the release's `SHA256SUMS` and, if `minisign` is installed, `SHA256SUMS`'s signature, and installs
 `~/.local/bin/gitgate`. `GITGATE_VERSION=0.1.0` pins a version, `GITGATE_INSTALL_DIR` changes the directory. See
-[docs/releases.md](docs/releases.md).
+[docs/releases.md](docs/releases.md). Homebrew installs the same release binary (its formula moves to each signed release
+within the hour); `brew services start gitgate` runs it with its `.env` in `$(brew --prefix)/etc/gitgate`.
 
 ## Quick start
 
