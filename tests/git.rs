@@ -1155,3 +1155,288 @@ async fn a_reload_applies_a_new_callers_file_and_keeps_the_rest() {
     );
     assert_eq!(now.cfg.listen, w.state.cfg.listen, "the listener stays");
 }
+
+fn cached(w: &World, result: &str) -> u64 {
+    w.state
+        .metrics
+        .get("gitgate_cache_requests_total", &[("result", result)])
+}
+
+async fn rev(dir: &Path, r: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", r])
+        .current_dir(dir)
+        .output()
+        .await
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// A World with the fetch cache in `<tempdir>/cache`.
+async fn cached_world() -> (World, tempfile::TempDir) {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path().join("cache");
+    let w = World::new(|c| c.cache_dir = Some(dir)).await;
+    (w, cache)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_serves_clones_and_stays_fresh() {
+    let (w, cache) = cached_world().await;
+    let url = w.url("managed");
+    let a = tempfile::tempdir().unwrap();
+    let (ok, err) = git(a.path(), &["clone", "-q", &url, "."]).await;
+    assert!(ok, "{err}");
+    assert_eq!((cached(&w, "updated"), cached(&w, "hit")), (1, 0));
+    let mirror = cache.path().join("cache").join(OWNER).join("demo.git");
+    assert!(mirror.join("HEAD").exists());
+    // The second clone is served from the mirror as it is.
+    let b = tempfile::tempdir().unwrap();
+    let (ok, err) = git(b.path(), &["clone", "-q", &url, "."]).await;
+    assert!(ok, "{err}");
+    assert_eq!(cached(&w, "hit"), 1);
+    assert_eq!(
+        rev(b.path(), "HEAD").await,
+        w.head("refs/heads/trunk").await
+    );
+    // A push lands upstream; the next fetch through the cache sees it.
+    let (ok, err) = w.push(&url, &["HEAD:trunk"]).await;
+    assert!(ok, "{err}");
+    let (ok, err) = git(a.path(), &["fetch", "-q", "origin"]).await;
+    assert!(ok, "{err}");
+    assert_eq!(
+        rev(a.path(), "origin/trunk").await,
+        w.head("refs/heads/trunk").await
+    );
+    assert_eq!(cached(&w, "fallback"), 0);
+    assert!(
+        w.state
+            .metrics
+            .get("gitgate_cache_updates_total", &[("result", "ok")])
+            >= 2
+    );
+    assert!(
+        w.state
+            .metrics
+            .render()
+            .contains("# HELP gitgate_cache_requests_total")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_never_serves_a_branch_deleted_upstream() {
+    let (w, cache) = cached_world().await;
+    let url = w.url("managed");
+    let (ok, err) = w.push(&url, &["HEAD:gone"]).await;
+    assert!(ok, "{err}");
+    let gone = w.head("refs/heads/gone").await.unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let (ok, err) = git(a.path(), &["clone", "-q", &url, "."]).await;
+    assert!(ok, "{err}");
+    assert_eq!(
+        rev(a.path(), "origin/gone").await.as_deref(),
+        Some(gone.as_str())
+    );
+    let mirror = cache.path().join("cache").join(OWNER).join("demo.git");
+    let in_mirror = |r: &'static str| {
+        let mirror = mirror.clone();
+        async move {
+            Command::new("git")
+                .arg("--git-dir")
+                .arg(&mirror)
+                .args(["rev-parse", "-q", "--verify", r])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        }
+    };
+    assert!(in_mirror("refs/heads/gone").await);
+    // Deleted upstream: a fetch of its commit by id is not served from the mirror (which still has the objects).
+    let bare = w.root.join(OWNER).join("demo.git");
+    assert!(git(&bare, &["update-ref", "-d", "refs/heads/gone"]).await.0);
+    let before = (
+        cached(&w, "hit"),
+        cached(&w, "updated"),
+        cached(&w, "fallback"),
+    );
+    let b = tempfile::tempdir().unwrap();
+    assert!(git(b.path(), &["init", "-q"]).await.0);
+    let _ = git(b.path(), &["fetch", "-q", &url, &gone]).await;
+    assert_eq!(cached(&w, "fallback"), before.2 + 1);
+    assert_eq!(
+        (cached(&w, "hit"), cached(&w, "updated")),
+        (before.0, before.1)
+    );
+    // The next clone updates the mirror, which then no longer has the branch.
+    let c = tempfile::tempdir().unwrap();
+    let (ok, err) = git(c.path(), &["clone", "-q", &url, "."]).await;
+    assert!(ok, "{err}");
+    assert_eq!(rev(c.path(), "origin/gone").await, None);
+    assert!(!in_mirror("refs/heads/gone").await);
+    assert!(in_mirror("refs/heads/trunk").await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_serves_protocol_v0_v2_and_shallow_fetches() {
+    let (w, _cache) = cached_world().await;
+    let url = w.url("unmanaged");
+    let want = w.head("refs/heads/trunk").await;
+    let mut served = 0;
+    for args in [
+        vec!["-c", "protocol.version=2", "clone", "-q", &url, "."],
+        vec!["-c", "protocol.version=0", "clone", "-q", &url, "."],
+        vec!["clone", "-q", "--depth", "1", &url, "."],
+        vec![
+            "-c",
+            "protocol.version=0",
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            &url,
+            ".",
+        ],
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (ok, err) = git(d.path(), &args).await;
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(rev(d.path(), "HEAD").await, want, "{args:?}");
+        // Served locally (a v0 shallow clone takes two requests).
+        let now = cached(&w, "hit") + cached(&w, "updated");
+        assert!(now > served, "{args:?}");
+        served = now;
+    }
+    assert_eq!(cached(&w, "fallback"), 0);
+    // A shallow clone deepens through the cache too.
+    let (ok, err) = w.push(&url, &["HEAD:more"]).await;
+    assert!(ok, "{err}");
+    let d = tempfile::tempdir().unwrap();
+    let (ok, err) = git(
+        d.path(),
+        &["clone", "-q", "--depth", "1", "-b", "more", &url, "."],
+    )
+    .await;
+    assert!(ok, "{err}");
+    let (ok, err) = git(d.path(), &["fetch", "-q", "--deepen", "1"]).await;
+    assert!(ok, "{err}");
+    assert_eq!(cached(&w, "fallback"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_falls_back_upstream_when_it_cannot_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let w = World::new(|c| c.cache_dir = Some(file.join("cache"))).await;
+    let d = tempfile::tempdir().unwrap();
+    let (ok, err) = git(d.path(), &["clone", "-q", &w.url("managed"), "."]).await;
+    assert!(ok, "{err}");
+    assert_eq!(
+        rev(d.path(), "HEAD").await,
+        w.head("refs/heads/trunk").await
+    );
+    assert_eq!(cached(&w, "fallback"), 1);
+    assert_eq!(cached(&w, "hit") + cached(&w, "updated"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_evicts_the_least_recently_used_mirror() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path().join("cache");
+    // A stale mirror of another repository, and a budget that cannot hold both.
+    let old = dir.join(OWNER).join("old.git");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("junk"), vec![0u8; 1 << 20]).unwrap();
+    let w = World::new(|c| {
+        c.cache_dir = Some(dir.clone());
+        c.cache_max_bytes = Some(512 << 10);
+    })
+    .await;
+    let d = tempfile::tempdir().unwrap();
+    let (ok, err) = git(d.path(), &["clone", "-q", &w.url("managed"), "."]).await;
+    assert!(ok, "{err}");
+    for _ in 0..100 {
+        if !old.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!old.exists());
+    assert!(dir.join(OWNER).join("demo.git").join("HEAD").exists());
+    assert_eq!(w.state.metrics.get("gitgate_cache_evictions_total", &[]), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fetch_cache_reads_gzipped_requests_and_sends_ls_refs_upstream() {
+    use std::io::Write;
+    let (w, _cache) = cached_world().await;
+    let trunk = w.head("refs/heads/trunk").await.unwrap();
+    let pkt = |s: &str| format!("{:04x}{s}", s.len() + 4);
+    let client = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        .build_http::<Full<Bytes>>();
+    let post = |body: Vec<u8>, gzip: bool| {
+        let mut req = Request::post(format!("{}/git-upload-pack", w.url("managed")))
+            .header("content-type", "application/x-git-upload-pack-request")
+            .header("git-protocol", "version=2");
+        if gzip {
+            req = req.header("content-encoding", "gzip");
+        }
+        client.request(req.body(Full::new(Bytes::from(body))).unwrap())
+    };
+    let fetch = format!(
+        "{}{}0001{}{}{}0000",
+        pkt("command=fetch\n"),
+        pkt("object-format=sha1\n"),
+        pkt("no-progress\n"),
+        pkt(&format!("want {trunk}\n")),
+        pkt("done\n")
+    );
+    let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+    z.write_all(fetch.as_bytes()).unwrap();
+    let res = post(z.finish().unwrap(), true).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()["content-type"],
+        "application/x-git-upload-pack-result"
+    );
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        body.windows(8).any(|w| w == b"packfile"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(cached(&w, "updated"), 1);
+    // ls-refs is not a fetch: it goes upstream, and is not counted.
+    let ls = format!("{}0001{}0000", pkt("command=ls-refs\n"), pkt("peel\n"));
+    let res = post(ls.into_bytes(), false).await.unwrap();
+    assert_eq!(res.status(), 200);
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains(&format!("{trunk} refs/heads/trunk")));
+    assert_eq!(
+        cached(&w, "hit") + cached(&w, "updated") + cached(&w, "fallback"),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_clones_update_the_mirror_once() {
+    let (w, _cache) = cached_world().await;
+    let url = w.url("managed");
+    let dirs: Vec<_> = (0..6).map(|_| tempfile::tempdir().unwrap()).collect();
+    let args = ["clone", "-q", url.as_str(), "."];
+    let clones = dirs.iter().map(|d| git(d.path(), &args));
+    for (ok, err) in futures_util::future::join_all(clones).await {
+        assert!(ok, "{err}");
+    }
+    assert_eq!(
+        w.state
+            .metrics
+            .get("gitgate_cache_updates_total", &[("result", "ok")]),
+        1
+    );
+    assert_eq!((cached(&w, "updated"), cached(&w, "hit")), (1, 5));
+}
