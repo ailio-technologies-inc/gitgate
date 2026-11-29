@@ -193,8 +193,11 @@ pub struct State {
     pub ghapi: Arc<crate::ghapi::Leg>,
     /// Built-in TLS, when a certificate is configured.
     pub tls: Option<(Arc<crate::tls::Certs>, tokio_rustls::TlsAcceptor)>,
-    defaults: Arc<Mutex<HashMap<String, (Option<String>, Instant)>>>,
+    defaults: Arc<Defaults>,
 }
+
+/// Each repository's default branch, and when it was learned.
+type Defaults = Mutex<HashMap<String, (Option<String>, Instant)>>;
 
 /// The state requests are served with, swapped whole on a reload; a request keeps the state it started with.
 pub struct Live {
