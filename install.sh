@@ -11,9 +11,8 @@
 set -eu
 
 REPO="ailio-technologies-inc/gitgate"
-# TODO(owner): replace with the minisign public key that signs gitgate releases (the line starting "RW" in the .pub file),
-# and put the same key in docs/releases.md. Until then this script refuses to install: nothing is signed yet.
-PUBLIC_KEY="RW_REPLACE_WITH_GITGATE_MINISIGN_PUBLIC_KEY"
+# The minisign public key that signs gitgate releases (key id 45C14FBDC34EF299); the same key is in docs/releases.md.
+PUBLIC_KEY="RWSZ8k7DvU/BRVhnHRGSQGfTm2WtfzJqLoYvJywpK45BTa9HyC1rJ7hE"
 UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 DIR="${GITGATE_INSTALL_DIR:-$HOME/.local/bin}"
 
@@ -54,8 +53,6 @@ else
   tag="$(printf '%s' "$json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   [ -n "$tag" ] || die "no tag_name in $api"
 fi
-
-case "$PUBLIC_KEY" in RW_REPLACE*) die "this script has no release public key yet (see TODO(owner) at the top); build from source: cargo install --locked --git https://github.com/$REPO" ;; esac
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM

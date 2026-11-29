@@ -149,7 +149,7 @@
       <div class="facts">
         <div class="fact deal"><h3>Nothing to leak</h3><p>The token or GitHub App key lives in one place. Machines hold no login and no token, and you rotate in one place. With a GitHub App, installation tokens are minted and renewed in memory.</p></div>
         <div class="fact deal"><h3>Drawn at the gate</h3><p>Branch protection alone does not stop an agent's token from cutting a release or touching <code>main</code> where it is not enabled. Unmanaged mode refuses those pushes before they reach GitHub.</p></div>
-        <div class="fact deal"><h3>Keeps your remotes</h3><p>A <code>url.&lt;base&gt;.insteadOf</code> rewrite sends <code>https://github.com/&lt;owner&gt;/</code> and <code>git@github.com:&lt;owner&gt;/</code> through the gate, so clones and submodules need no change.</p></div>
+        <div class="fact deal"><h3>Keeps your remotes</h3><p>A <code>url.&lt;base&gt;.insteadOf</code> rewrite sends <code>https://github.com/&lt;owner&gt;/</code> and <code><!--email_off-->git@github.com<!--/email_off-->:&lt;owner&gt;/</code> through the gate, so clones and submodules need no change.</p></div>
       </div>
       <div class="bench">
         <div class="deal"><strong>6.92 s</strong><span>cloning a 256 MB repository straight from the upstream, best of 3</span></div>
@@ -188,7 +188,7 @@ gitgate</pre></div>
           <h3>2. Point git at the gate</h3>
           <p>On each machine. Use <code>/managed/</code> where full access is needed.</p>
           <div class="code"><button class="copy" type="button">Copy</button><pre>git config --global url."https://gate.example/unmanaged/acme/".insteadOf "https://github.com/acme/"
-git config --global --add url."https://gate.example/unmanaged/acme/".insteadOf "git@github.com:acme/"
+git config --global --add url."https://gate.example/unmanaged/acme/".insteadOf "<!--email_off-->git@github.com<!--/email_off-->:acme/"
 
 git clone https://github.com/acme/infra     <span class="cmt"># goes through gitgate</span></pre></div>
           <p style="margin-top:14px">Or run the container: <code>docker run --env-file .env -p 8080:8080 gitgate</code>, built from the repository's Dockerfile (static musl on distroless, non-root).</p>

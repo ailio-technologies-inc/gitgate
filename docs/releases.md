@@ -32,8 +32,6 @@ The secret half lives in the repository's Actions secrets (`MINISIGN_SECRET_KEY`
 The public key (also `PUBLIC_KEY` in `install.sh`, which the release workflow reads):
 
 ```
-RW_REPLACE_WITH_GITGATE_MINISIGN_PUBLIC_KEY
+untrusted comment: minisign public key 45C14FBDC34EF299
+RWSZ8k7DvU/BRVhnHRGSQGfTm2WtfzJqLoYvJywpK45BTa9HyC1rJ7hE
 ```
-
-> **Placeholder.** No key exists yet. Until the owner replaces this and `PUBLIC_KEY` in `install.sh` with the real public key,
-> `install.sh` refuses to run and the release workflow refuses to publish.
