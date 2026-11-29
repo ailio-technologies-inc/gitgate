@@ -344,19 +344,26 @@ async fn an_unmanaged_agent_opens_a_draft_pull_request_from_its_own_branch() {
     assert_eq!(st, 201, "{v}");
     assert_eq!(v["draft"], true);
     assert_eq!(w.last("/repos/acme/demo/pulls").body["draft"], true);
-    // One audit record per write.
-    let recs: Vec<Value> = std::fs::read_to_string(&w.audit)
-        .unwrap_or_default()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert!(
-        recs.iter().any(|r| r["kind"] == "api"
+    // One audit record per write. The audit log is written by a background task after the response, so wait for it.
+    let forwarded = |r: &Value| {
+        r["kind"] == "api"
             && r["caller"] == "agent-a"
             && r["decision"] == "forwarded"
-            && r["repo"] == "acme/demo"),
-        "{recs:?}"
-    );
+            && r["repo"] == "acme/demo"
+    };
+    let mut recs: Vec<Value> = Vec::new();
+    for _ in 0..100 {
+        recs = std::fs::read_to_string(&w.audit)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        if recs.iter().any(forwarded) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(recs.iter().any(forwarded), "{recs:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
