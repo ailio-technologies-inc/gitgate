@@ -23,7 +23,6 @@
   `GITGATE_APP_PERMISSIONS_MANAGED` (the permissions of each purpose's token) and `GITGATE_APP_TOKEN_SCOPE` (`repository`,
   the default, or `installation` for organizations that hit GitHub's mint rate limit). gitgate refuses to start if
   `GITGATE_APP_PERMISSIONS_UNMANAGED` names `workflows`.
-
 - **Agent branch allowlist** (`GITGATE_UNMANAGED_BRANCHES`, per caller `branches`): e.g. `agent/{caller}/*`; fails closed.
 - **Repository allowlists** per mode (`GITGATE_MANAGED_REPOS`, `GITGATE_UNMANAGED_REPOS`) and per caller (`repos`); a
   repository outside the list answers `404`.
@@ -54,7 +53,6 @@
   installation. A repository the App cannot reach is now a `404` before anything goes upstream. A personal access token is
   unchanged: it cannot be narrowed (a fine-grained token without the Workflows permission gives the same `workflows`
   guarantee).
-
 - `/metrics`: `gitgate_requests_total` gains a `caller` label; `gitgate_pushes_total` gains `caller` and `outcome` labels;
   `gitgate_refused_callers_total` gains `mode`. New: `gitgate_ref_updates_total`, `gitgate_token_retries_total`,
   `gitgate_audit_dropped_total`. Every counter has `# HELP`/`# TYPE` lines.
