@@ -26,7 +26,7 @@ A push to the default branch, `main`, `master`, `production`, `release/*` or `re
 
 ## Other Ailio tools
 
-- [ailio.dev](https://ailio.dev/llms.txt): every open-source tool from Ailio (agentferry, gitgate, Dagpeek, Tailfuse, paddock)
+- [ailio.dev](https://ailio.dev/llms.txt): every open-source tool from Ailio (sudo-unlock, Tailfuse, gitgate)
 
 
 ---

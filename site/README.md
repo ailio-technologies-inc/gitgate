@@ -1,13 +1,13 @@
 # site/: https://gitgate.ailio.dev
 
-The landing page: hand-written static HTML on the shared ailio.dev template (paddock's page,
-https://paddock.ailio.dev), no build step. Files in `public/`, served by the
+The landing page: hand-written static HTML on the shared ailio.dev template (the same kit as https://ailio.dev), no build
+step. Files in `public/`, served by the
 Cloudflare Pages project `gitgate-site`.
 
 ## Update it
 
-1. Edit `public/` (the page is `public/index.html`). `public/assets/` is the design kit, copied unchanged from paddock: do
-   not edit it. The page's own CSS is `public/css/page.css` (paddock's page styles plus a few gitgate lines at the end);
+1. Edit `public/` (the page is `public/index.html`). `public/assets/` is the design kit, copied unchanged from the template: do
+   not edit it. The page's own CSS is `public/css/page.css` (the template's page styles plus a few gitgate lines at the end);
    the fonts are self-hosted in `public/fonts/`, since the CSP allows no other origin.
 2. `node site/check.mjs`: every file and `#anchor` the page names exists, the SEO tags (canonical, description, Open Graph,
    Twitter, JSON-LD) are in place for https://gitgate.ailio.dev, `share.jpg` is 1200x630, no page has inline CSS, and the
