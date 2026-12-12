@@ -1,4 +1,4 @@
-/* paddock's page styles (github.com/ailio-technologies-inc/paddock, site/public/index.html), moved out of the page
+/* the shared ailio.dev template's page styles, moved out of the page
    because the CSP allows no inline style. Unchanged; gitgate's few additions are at the end. */
 :root {
   --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
@@ -86,7 +86,7 @@
 .how-fig { display: flex; align-items: center; justify-content: center; }
 .how-fig .wide-shot { width: 100%; height: auto; max-height: 100%; object-fit: contain; }
 #how .group > .grid { align-content: start; }
-/* the design gate asks body text to read at 7:1 (paddock's grey reads 5.3:1), and split columns to share a top */
+/* the design gate asks body text to read at 7:1 (the template's grey reads 5.3:1), and split columns to share a top */
 .feat p, .wide-copy p, main .mo-la__sub { color: #3b3b3b; }
 .wide-grid, .tap-grid { align-items: start; }
 @media (max-width: 639px) { .wide-grid .wide-shot { aspect-ratio: 4 / 5; object-fit: cover; object-position: top left; } }
