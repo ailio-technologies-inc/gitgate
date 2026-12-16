@@ -1,6 +1,6 @@
 # mise (https://mise.jdx.dev): `mise install` sets up the toolchain, `mise run <task>` runs the tasks below (`mise tasks` lists them).
 [tools]
-rust = { version = "1.96", components = "clippy,rustfmt" }
+rust = { version = "1.96.0", components = "clippy,rustfmt" }
 
 [env]
 _.file = ".env"
